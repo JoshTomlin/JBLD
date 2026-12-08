@@ -10,11 +10,13 @@ import { CacheFirst, StaleWhileRevalidate } from "workbox-strategies";
 // Workbox's size limit excludes the database binaries from the app precache.
 // Warm their versioned cache at install so the first offline reopen also works.
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open("jbld-database-runtime").then((cache) => cache.addAll(
-    pgliteRuntimeFiles.map((file) =>
+  event.waitUntil(caches.open("jbld-database-runtime").then(async (cache) => {
+    const cached = new Set((await cache.keys()).map((request) => request.url));
+    const urls = pgliteRuntimeFiles.map((file) =>
       new URL(`${process.env.PUBLIC_URL || "."}/pglite/${pgliteVersion}/${file}`, self.location.href).href
-    )
-  )));
+    );
+    await cache.addAll(urls.filter((url) => !cached.has(url)));
+  }));
 });
 
 clientsClaim();
@@ -54,6 +56,6 @@ registerRoute(
 
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
   }
 });

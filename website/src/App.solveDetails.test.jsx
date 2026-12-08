@@ -1,3 +1,7 @@
+jest.mock("./serviceWorkerRegistration", () => ({
+  getAppUpdate: jest.fn(),
+}));
+
 jest.mock("./utils/bldParser", () => ({
   buildSolveAnalysis: jest.fn(),
 }));
@@ -67,6 +71,7 @@ jest.mock("cubing/notation", () => ({
 }));
 
 import App from "./App";
+import { getAppUpdate } from "./serviceWorkerRegistration";
 import { normalizeForOrientation } from "./utils/localCommParser";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
 import {
@@ -1814,5 +1819,98 @@ describe("library filters in backups", () => {
     expect(app.state.algLibrarySavedFilters[0].name).toBe("Quick edges");
     await restore({ ...backup, libraryPreferences: { version: 1, saved: [] } });
     expect(app.state.algLibrarySavedFilters).toEqual([]);
+  });
+});
+
+describe("menu app updates", () => {
+  let app;
+
+  beforeEach(() => {
+    localStorage.clear();
+    getAppUpdate.mockReset();
+    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
+    app = new App();
+    app.setState = (update, callback) => {
+      app.state = { ...app.state, ...(typeof update === "function" ? update(app.state) : update) };
+      if (callback) callback();
+    };
+    app.setState({ activeView: "alg-library", showMenu: true });
+    app.ensureSessionStorage = () => ({ sessions: [], activeSessionId: null });
+    app.downloadBlobFile = jest.fn();
+    app.exportAlgLibrary = jest.fn().mockResolvedValue({});
+    app.reloadUpdatedApp = jest.fn();
+    getAlgLibraryEntries.mockResolvedValue({ entries: [], totalCount: 0 });
+  });
+
+  it("checks once across repeated taps and keeps the current release open without downloads", async () => {
+    let finishCheck;
+    getAppUpdate.mockReturnValue(new Promise((resolve) => { finishCheck = resolve; }));
+    const firstTap = app.refreshAppWithoutClearingData();
+    const secondTap = app.refreshAppWithoutClearingData();
+    expect(app.state.appUpdateBusy).toBe(true);
+    expect(app.state.showMenu).toBe(true);
+    expect(getAppUpdate).toHaveBeenCalledTimes(1);
+
+    finishCheck(null);
+    await Promise.all([firstTap, secondTap]);
+    expect(app.state.appUpdateBusy).toBe(false);
+    expect(app.state.appUpdateMessage).toMatch(/up.to.date|latest/i);
+    expect(app.state.showMenu).toBe(true);
+    expect(app.downloadBlobFile).not.toHaveBeenCalled();
+    expect(app.exportAlgLibrary).not.toHaveBeenCalled();
+    expect(app.reloadUpdatedApp).not.toHaveBeenCalled();
+  });
+
+  it("offers a retry after a failed check without reloading or exporting data", async () => {
+    getAppUpdate.mockRejectedValueOnce(new Error("Could not reach the update server.")).mockResolvedValueOnce(null);
+    await app.refreshAppWithoutClearingData();
+    expect(app.state.showMenu).toBe(true);
+    expect(app.state.appUpdateMessage).toMatch(/could not reach the update server/i);
+    expect(app.state.appUpdateBusy).toBe(false);
+    expect(app.downloadBlobFile).not.toHaveBeenCalled();
+    expect(app.exportAlgLibrary).not.toHaveBeenCalled();
+    expect(app.reloadUpdatedApp).not.toHaveBeenCalled();
+    await app.refreshAppWithoutClearingData();
+    expect(getAppUpdate).toHaveBeenCalledTimes(2);
+    expect(app.state.appUpdateMessage).toMatch(/up.to.date|latest/i);
+  });
+
+  it("waits for pending writes, both pre-update backups, and activation before reloading", async () => {
+    const steps = [];
+    let finishWrite;
+    let finishActivation;
+    app.localDatabaseWritePromise = new Promise((resolve) => { finishWrite = resolve; });
+    app.downloadBlobFile.mockImplementation(() => { steps.push("solve backup"); });
+    app.exportAlgLibrary.mockImplementation(async () => { steps.push("library backup"); });
+    const activation = new Promise((resolve) => { finishActivation = resolve; });
+    let startedActivation;
+    const activating = new Promise((resolve) => { startedActivation = resolve; });
+    getAppUpdate.mockResolvedValue(() => {
+      steps.push("activate");
+      startedActivation();
+      return activation;
+    });
+    app.reloadUpdatedApp.mockImplementation(() => { steps.push("reload"); });
+
+    const updating = app.refreshAppWithoutClearingData();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(steps).toEqual([]);
+    finishWrite();
+    await activating;
+    expect(steps).toEqual(["solve backup", "library backup", "activate"]);
+    expect(app.downloadBlobFile.mock.calls[0][1]).toMatch(/pre-update.*\.json$/);
+    expect(app.exportAlgLibrary).toHaveBeenCalledWith(expect.objectContaining({ fileLabel: "pre-update" }));
+    finishActivation();
+    await updating;
+    expect(steps).toEqual(["solve backup", "library backup", "activate", "reload"]);
+  });
+
+  it("stays in the menu when installation fails", async () => {
+    getAppUpdate.mockResolvedValue(jest.fn().mockRejectedValue(new Error("Installation failed.")));
+    await app.refreshAppWithoutClearingData();
+    expect(app.state.appUpdateBusy).toBe(false);
+    expect(app.state.appUpdateMessage).toMatch(/installation failed/i);
+    expect(app.state.showMenu).toBe(true);
+    expect(app.reloadUpdatedApp).not.toHaveBeenCalled();
   });
 });

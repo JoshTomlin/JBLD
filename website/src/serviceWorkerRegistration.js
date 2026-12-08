@@ -1,4 +1,5 @@
 // Based on the Create React App service worker registration helper.
+export { getAppUpdate } from "./appUpdate";
 const isLocalhost = Boolean(
   window.location.hostname === "localhost" ||
     window.location.hostname === "[::1]" ||
@@ -34,7 +35,7 @@ export function register(config) {
 
 function registerValidSW(swUrl, config) {
   navigator.serviceWorker
-    .register(swUrl)
+    .register(swUrl, { updateViaCache: "none" })
     .then((registration) => {
       registration.onupdatefound = () => {
         const installingWorker = registration.installing;

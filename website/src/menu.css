@@ -109,6 +109,15 @@
   font-size: 15px;
 }
 
+.app_update_status {
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.drawer_utilities button:disabled { color: var(--text-faint); }
+
 .drawer_version {
   margin: auto 0 0;
   padding: 10px 0 4px;

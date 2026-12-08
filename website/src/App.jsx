@@ -10,6 +10,7 @@ import "bootstrap/dist/css/bootstrap.css";
 import Timer from "./component/Timer";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
+import { getAppUpdate } from "./serviceWorkerRegistration";
 import "./menu.css";
 import { LIBRARY_PREFERENCES_KEY, normalizeLibraryPreferences, normalizeLibraryFilters, readLibraryPreferences, writeLibraryPreferences, sameLibraryFilters } from "./utils/libraryPreferences";
 import { applySolveResult, getSolveResult, parseDnfReason, formatDnfReason } from "./utils/solveResult";
@@ -132,6 +133,8 @@ class App extends React.Component {
     this.state = {
       activeView: "solve",
       showMenu: false,
+      appUpdateBusy: false,
+      appUpdateMessage: "",
       showSettings: false,
       showBackupMenu: false,
       showLastSolveDetails: false,
@@ -552,61 +555,32 @@ class App extends React.Component {
       }
     }
   };
+  reloadUpdatedApp = () => window.location.reload();
+
   refreshAppWithoutClearingData = async () => {
+    if (this.appUpdateInProgress) return;
+    this.appUpdateInProgress = true;
+    this.setState({ appUpdateBusy: true, appUpdateMessage: "Checking for an update…" });
     try {
-      this.setState({
-        showMenu: false,
-        showBackupMenu: false,
-        connectionNotice: "Creating local and alg library backups before updating...",
-      });
-      await this.exportSolveBackup({
-        closeMenu: false,
-        showNotice: false,
-        fileLabel: "pre-update",
-      });
-      await this.exportAlgLibrary({
-        showNotice: false,
-        fileLabel: "pre-update",
-        throwOnError: true,
-      });
-
-      const { sessions, activeSessionId } = this.ensureSessionStorage({ skipDatabaseMirror: true });
-      await this.persistLocalDatabaseSnapshot(sessions, activeSessionId);
-
-      if ("serviceWorker" in navigator) {
-        const registrations = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(
-          registrations.map(async (registration) => {
-            try {
-              await registration.update();
-            } catch (_error) {
-              // Ignore update failures and continue with unregister below.
-            }
-
-            if (registration.waiting) {
-              registration.waiting.postMessage({ type: "SKIP_WAITING" });
-            }
-
-            await registration.unregister();
-          })
-        );
+      const applyUpdate = await getAppUpdate((appUpdateMessage) => this.setState({ appUpdateMessage }));
+      if (!applyUpdate) {
+        this.setState({ appUpdateMessage: "JBLD is up to date." });
+        return;
       }
 
-      if ("caches" in window) {
-        const cacheKeys = await window.caches.keys();
-        await Promise.all(cacheKeys.map((key) => window.caches.delete(key)));
-      }
+      this.setState({ appUpdateMessage: "Preparing solve and algorithm backups…" });
+      await this.exportSolveBackup({ closeMenu: false, showNotice: false, fileLabel: "pre-update" });
+      await this.exportAlgLibrary({ showNotice: false, fileLabel: "pre-update", throwOnError: true });
+      await this.localDatabaseWritePromise;
 
-      this.setState({ connectionNotice: "Refreshing app without clearing solve data..." }, () => {
-        window.location.reload();
-      });
+      this.setState({ appUpdateMessage: "Opening the updated app…" });
+      await applyUpdate();
+      this.reloadUpdatedApp();
     } catch (error) {
-      this.setState({
-        connectionNotice:
-          error && error.message
-            ? `App refresh failed. ${error.message}`
-            : "App refresh failed.",
-      });
+      this.setState({ appUpdateMessage: error?.message || "Couldn’t update JBLD. Try again." });
+    } finally {
+      this.appUpdateInProgress = false;
+      this.setState({ appUpdateBusy: false });
     }
   };
   dismissConnectionNotice = () => {
@@ -9438,7 +9412,10 @@ class App extends React.Component {
               <button type="button" onClick={() => this.setState({ showMenu: false, showBackupMenu: true })}>
                 Backup
               </button>
-              <button type="button" onClick={this.refreshAppWithoutClearingData}>Update app</button>
+              <button type="button" disabled={this.state.appUpdateBusy} onClick={this.refreshAppWithoutClearingData}>
+                Update app
+              </button>
+              <div className="app_update_status" role="status">{this.state.appUpdateMessage}</div>
             </div>
             <p className="drawer_version">Last updated {APP_LAST_UPDATED_LABEL}</p>
           </Dialog>
