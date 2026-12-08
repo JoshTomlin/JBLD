@@ -11,6 +11,9 @@ import "bootstrap/dist/css/bootstrap.css";
 import Timer from "./component/Timer";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
+import DrillTargets from "./component/DrillTargets";
+import { getDrillTargetGroups, filterDrillTargets } from "./utils/drillTargets";
+import { DEFAULT_LETTER_PAIRS } from "./utils/letterScheme";
 import { getAppUpdate } from "./serviceWorkerRegistration";
 import { createBackupBlob, waitForBackupStorage } from "./utils/backupExport";
 import "./menu.css";
@@ -206,11 +209,12 @@ class App extends React.Component {
       drillPieceTypes: ["corner"],
       drillFlowGroup: "all",
       drillFlowGroups: [],
-      drillFlowEntries: [],
+      drillFlowEntries: null,
       drillStatsEntries: [],
       drillStatsLoading: false,
       drillStatsPieceType: "all",
       drillLastSeenMinimumDays: 0,
+      drillTargetsByType: {},
       drillDisplayMode: "next",
       drillLoading: false,
       drillSessionActive: false,
@@ -234,7 +238,7 @@ class App extends React.Component {
       algReviewPieceType: "edge",
       algReviewGroup: "all",
       algReviewGroups: [],
-      algReviewEntries: [],
+      algReviewEntries: null,
       algReviewPeekVisible: false,
       algReviewAttemptRecords: this.parseJsonStorage("algReviewAttemptRecords", []),
       algReviewProgress: this.parseJsonStorage("algReviewProgress", null),
@@ -309,8 +313,7 @@ class App extends React.Component {
               SCRAMBLE_TYPE: "3x3",
               PARSE_TO_LETTER_PAIR: true,
               GEN_WITH_MOVE_COUNT: true,
-              LETTER_PAIRS_DICT:
-                '{"UBL":"A","UBR":"B","UFR":"C","UFL":"D","LBU":"E","LFU":"F","LFD":"G","LDB":"H","FUL":"I","FUR":"J","FRD":"K","FDL":"L","RFU":"M","RBU":"N","RBD":"O","RFD":"P","BUR":"Q","BUL":"R","BLD":"S","BRD":"T","DFL":"U","DFR":"V","DBR":"W","DBL":"X","UB":"A","UR":"B","UF":"C","UL":"D","LU":"E","LF":"F","LD":"G","LB":"H","FU":"I","FR":"J","FD":"K","FL":"L","RU":"M","RB":"N","RD":"O","RF":"P","BU":"Q","BL":"R","BD":"S","BR":"T","DF":"U","DR":"V","DB":"W","DL":"X"}',
+              LETTER_PAIRS_DICT: JSON.stringify(DEFAULT_LETTER_PAIRS),
               SCRAMBLE:
                 "F' R' B' D L' B' B' D' D' L' U B' R R F' R R B D' D' B U U L L U U L L B' R' U'",
               SOLVE:
@@ -4369,6 +4372,7 @@ class App extends React.Component {
       savedAt: new Date().toISOString(),
       pieceType: this.state.algReviewPieceType,
       group: this.state.algReviewGroup,
+      targetSelection: this.getDrillTargetSelection(this.state.algReviewPieceType),
       queue: this.state.drillQueue,
       currentIndex: this.state.drillCurrentIndex,
       currentEntry: this.state.drillCurrentEntry,
@@ -4417,10 +4421,19 @@ class App extends React.Component {
       console.warn("Failed to refresh Alg Review progress entries", error);
     }
     const processedMoveCount = this.setDrillProcessedMoveCursor();
-    this.setState({
+    const pieceType = progress.pieceType || "edge";
+    const savedSelection = progress.targetSelection;
+    this.setState((state) => ({
       drillLoading: false,
       drillMode: "alg-review",
-      algReviewPieceType: progress.pieceType || "edge",
+      algReviewPieceType: pieceType,
+      drillTargetsByType: {
+        ...state.drillTargetsByType,
+        [pieceType]: {
+          selectedStickers: Array.isArray(savedSelection?.selectedStickers) ? savedSelection.selectedStickers : [],
+          includeInverses: savedSelection?.includeInverses === true,
+        },
+      },
       algReviewGroup: progress.group || "all",
       drillSessionActive: true,
       drillQueue: progress.queue,
@@ -4442,83 +4455,43 @@ class App extends React.Component {
       drillPromptStartedAt: Date.now(),
       drillAttemptStartedAt: null,
       drillCurrentRetryCount: 0,
-    });
+    }));
   };
 
   setDrillMode = (drillMode) => {
-    this.setState({ drillMode, algReviewPeekVisible: false, drillStatusMessage: "", drillCurrentMoves: [] }, () => {
-      if (drillMode === "alg-review" && !this.state.algReviewGroups.length) {
-        this.loadAlgReviewOptions().catch((error) => {
-          console.warn("Failed to load alg review options", error);
-        });
-      } else if (drillMode === "memo-flow" && !this.state.drillFlowGroups.length) {
-        this.loadDrillFlowOptions().catch((error) => {
-          console.warn("Failed to load flow drill options", error);
-        });
-      }
-    });
+    this.setState({ drillMode, algReviewPeekVisible: false, drillStatusMessage: "", drillCurrentMoves: [] });
   };
 
-  getDrillFlowPieceType = () => {
-    const selectedTypes = Array.isArray(this.state.drillPieceTypes) ? this.state.drillPieceTypes : [];
-    return selectedTypes[0] || "corner";
-  };
+  getDrillFlowPieceType = () => this.state.drillPieceTypes?.[0] || "corner";
+
+  getDrillSetupPieceType = () =>
+    this.state.drillMode === "alg-review" ? this.state.algReviewPieceType : this.getDrillFlowPieceType();
 
   setDrillFlowPieceType = (pieceType) => {
-    this.setState(
-      {
-        drillPieceTypes: [pieceType],
-        drillFlowGroup: "all",
-        drillFlowGroups: [],
-        drillFlowEntries: [],
-      },
-      () => {
-        this.loadDrillFlowOptions(pieceType).catch((error) => {
-          console.warn("Failed to load flow drill groups", error);
-        });
-      }
-    );
+    this.setState({ drillPieceTypes: [pieceType], drillFlowGroup: "all", drillFlowGroups: [], drillFlowEntries: null });
   };
 
   setAlgReviewPieceType = (pieceType) => {
-    this.setState(
-      {
-        algReviewPieceType: pieceType,
-        algReviewGroup: "all",
-        algReviewGroups: [],
-        algReviewEntries: [],
-      },
-      () => {
-        this.loadAlgReviewOptions(pieceType).catch((error) => {
-          console.warn("Failed to load alg review groups", error);
-        });
-      }
-    );
+    this.setState({ algReviewPieceType: pieceType, algReviewGroup: "all", algReviewGroups: [], algReviewEntries: null });
   };
 
-  loadAlgReviewOptions = async (pieceType = this.state.algReviewPieceType) => {
+  loadDrillOptions = async (pieceType, reviewMode) => {
     await this.waitForAlgLibrary();
     const result = await getAlgLibraryEntries({ pieceType, search: "", limit: 5000 });
-    const entries = Array.isArray(result && result.entries) ? result.entries : [];
-    const groups = Array.from(
-      new Set(entries.map((entry) => entry.category || "Unsorted").filter(Boolean))
-    ).sort((left, right) => left.localeCompare(right));
-
-    this.setState({ algReviewEntries: entries, algReviewGroups: groups });
+    const entries = Array.isArray(result?.entries) ? result.entries : [];
+    const groups = Array.from(new Set(entries.map((entry) => entry.category || "Unsorted")))
+      .sort((left, right) => left.localeCompare(right));
+    if (pieceType === (reviewMode ? this.state.algReviewPieceType : this.getDrillFlowPieceType())) {
+      this.setState(reviewMode
+        ? { algReviewEntries: entries, algReviewGroups: groups }
+        : { drillFlowEntries: entries, drillFlowGroups: groups });
+    }
     return { entries, groups };
   };
 
-  loadDrillFlowOptions = async (pieceType = this.getDrillFlowPieceType()) => {
-    await this.waitForAlgLibrary();
-    const result = await getAlgLibraryEntries({ pieceType, search: "", limit: 5000 });
-    const entries = Array.isArray(result && result.entries) ? result.entries : [];
-    const groups = Array.from(
-      new Set(entries.map((entry) => entry.category || "Unsorted").filter(Boolean))
-    ).sort((left, right) => left.localeCompare(right));
+  loadAlgReviewOptions = (pieceType = this.state.algReviewPieceType) => this.loadDrillOptions(pieceType, true);
 
-    this.setState({ drillFlowEntries: entries, drillFlowGroups: groups });
-    return { entries, groups };
-  };
+  loadDrillFlowOptions = (pieceType = this.getDrillFlowPieceType()) => this.loadDrillOptions(pieceType, false);
 
   loadDrillStatsEntries = async () => {
     this.setState({ drillStatsLoading: true });
@@ -4535,36 +4508,38 @@ class App extends React.Component {
     }
   };
 
-  getFilteredDrillEntries = async (options = {}) => {
-    await this.waitForAlgLibrary();
-    const forceRefresh = Boolean(options.forceRefresh);
+  getDrillTargetSelection = (pieceType, groups = getDrillTargetGroups(pieceType, this.state.parse_settings)) => {
+    const selection = this.state.drillTargetsByType[pieceType];
+    const available = groups.flatMap(({ stickers }) => stickers.map(({ id }) => id));
+    const selectedStickers = available.filter((id) => selection?.selectedStickers.includes(id));
+    return { selectedStickers, includeInverses: selectedStickers.length > 0 && selection.includeInverses };
+  };
 
-    if (this.state.drillMode === "alg-review") {
-      let entries = Array.isArray(this.state.algReviewEntries) ? this.state.algReviewEntries : [];
-      if (forceRefresh || !entries.length || entries.some((entry) => entry.piece_type !== this.state.algReviewPieceType)) {
-        const loaded = await this.loadAlgReviewOptions(this.state.algReviewPieceType);
-        entries = loaded.entries;
-      }
+  setDrillTargets = (pieceType, selection) => {
+    this.setState((state) => ({
+      drillTargetsByType: { ...state.drillTargetsByType, [pieceType]: selection },
+    }));
+  };
 
-      const groupedEntries = entries.filter((entry) => {
-        const group = entry.category || "Unsorted";
-        return this.state.algReviewGroup === "all" || group === this.state.algReviewGroup;
-      });
-      return this.filterDrillEntriesByLastSeenMinimum(groupedEntries);
+  filterDrillSetupEntries = (entries, pieceType, category, groups) => {
+    const eligible = this.filterDrillEntriesByLastSeenMinimum(entries.filter((entry) =>
+      entry?.piece_type === pieceType && entry.alg && (entry.memo_word || entry.case_code) &&
+      (category === "all" || (entry.category || "Unsorted") === category)
+    ));
+    const { selectedStickers, includeInverses } = this.getDrillTargetSelection(pieceType, groups);
+    return filterDrillTargets(eligible, groups, selectedStickers, includeInverses);
+  };
+
+  getFilteredDrillEntries = async ({ forceRefresh = false } = {}) => {
+    const reviewMode = this.state.drillMode === "alg-review";
+    const pieceType = this.getDrillSetupPieceType();
+    let entries = reviewMode ? this.state.algReviewEntries : this.state.drillFlowEntries;
+    if (forceRefresh || !entries) {
+      const load = reviewMode ? this.loadAlgReviewOptions : this.loadDrillFlowOptions;
+      ({ entries } = await load(pieceType));
     }
-
-    const pieceType = this.getDrillFlowPieceType();
-    let entries = Array.isArray(this.state.drillFlowEntries) ? this.state.drillFlowEntries : [];
-    if (forceRefresh || !entries.length || entries.some((entry) => entry.piece_type !== pieceType)) {
-      const loaded = await this.loadDrillFlowOptions(pieceType);
-      entries = loaded.entries;
-    }
-
-    const groupedEntries = entries.filter((entry) => {
-      const group = entry.category || "Unsorted";
-      return this.state.drillFlowGroup === "all" || group === this.state.drillFlowGroup;
-    });
-    return this.filterDrillEntriesByLastSeenMinimum(groupedEntries);
+    const category = reviewMode ? this.state.algReviewGroup : this.state.drillFlowGroup;
+    return this.filterDrillSetupEntries(entries, pieceType, category, getDrillTargetGroups(pieceType, this.state.parse_settings));
   };
 
   splitAlgReviewMoves = (algText = "") =>
@@ -5239,9 +5214,7 @@ class App extends React.Component {
   };
 
   buildDrillQueue = (entries = [], options = {}) => {
-    const queue = entries
-      .filter((entry) => entry && (entry.memo_word || entry.case_code) && entry.alg)
-      .map((entry) => ({ ...entry }));
+    const queue = entries.map((entry) => ({ ...entry }));
 
     if (options.weightByLastSeen) {
       const now = Date.now();
@@ -5496,6 +5469,8 @@ class App extends React.Component {
     this.setState(nextState);
   };
   startDrillSession = async () => {
+    const { drillMode, activeView } = this.state;
+    const pieceType = this.getDrillSetupPieceType();
     if (this.state.drillMode === "alg-review") {
       this.resetAlgReviewAttemptCube();
     }
@@ -5509,12 +5484,18 @@ class App extends React.Component {
 
     try {
       const filteredEntries = await this.getFilteredDrillEntries({ forceRefresh: true });
+      if (this.state.drillMode !== drillMode || this.getDrillSetupPieceType() !== pieceType ||
+          this.state.activeView !== activeView || this.state.drillTab !== "setup") {
+        this.setState({ drillLoading: false });
+        return;
+      }
       const queue = this.buildDrillQueue(filteredEntries, {
         weightByLastSeen: this.state.drillMode === "alg-review",
       });
       const now = Date.now();
 
-      if (this.state.drillMode === "alg-review") {
+      const startingReview = drillMode === "alg-review" && queue.length > 0;
+      if (startingReview) {
         this.safeRemoveLocalStorageItem("algReviewProgress");
       }
 
@@ -5538,7 +5519,7 @@ class App extends React.Component {
         drillCurrentRetryCount: 0,
         drillLastCommEntry: null,
         drillLastCommMoves: [],
-        algReviewProgress: this.state.drillMode === "alg-review" ? null : this.state.algReviewProgress,
+        algReviewProgress: startingReview ? null : this.state.algReviewProgress,
       });
     } catch (error) {
       console.warn("Failed to start drill session", error);
@@ -6382,6 +6363,17 @@ class App extends React.Component {
     }
   }
   componentDidUpdate = (prevProps, prevState) => {
+    if (this.state.activeView === "drill" && this.state.drillTab === "setup" && !this.state.drillSessionActive &&
+        (prevState.activeView !== "drill" || prevState.drillTab !== "setup" || prevState.drillSessionActive ||
+         prevState.drillMode !== this.state.drillMode || prevState.algReviewPieceType !== this.state.algReviewPieceType ||
+         prevState.drillPieceTypes !== this.state.drillPieceTypes)) {
+      const load = this.state.drillMode === "alg-review" ? this.loadAlgReviewOptions : this.loadDrillFlowOptions;
+      load().catch((error) => {
+        console.warn("Failed to load drill options", error);
+        this.setState({ drillStatusMessage: "Could not load drill algs" });
+      });
+    }
+
     if (prevState.algLibraryPieceType !== this.state.algLibraryPieceType ||
         prevState.algLibraryGroup !== this.state.algLibraryGroup ||
         prevState.algLibrarySearch !== this.state.algLibrarySearch) {
@@ -7595,6 +7587,14 @@ class App extends React.Component {
       const drillFlowGroups = Array.isArray(this.state.drillFlowGroups) ? this.state.drillFlowGroups : [];
       const drillStatsTypeOptions = this.getDrillStatsTypeOptions();
       const setupGroups = reviewMode ? algReviewGroups : drillFlowGroups;
+      const setupPieceType = reviewMode ? this.state.algReviewPieceType : drillFlowPieceType;
+      const setupCategory = reviewMode ? this.state.algReviewGroup : this.state.drillFlowGroup;
+      const setupEntries = reviewMode ? this.state.algReviewEntries : this.state.drillFlowEntries;
+      const isDrillSetup = !this.state.drillSessionActive && drillTab === "setup";
+      const targetGroups = isDrillSetup ? getDrillTargetGroups(setupPieceType, this.state.parse_settings) : [];
+      const targetSelection = this.getDrillTargetSelection(setupPieceType, targetGroups);
+      const caseCount = isDrillSetup && setupEntries
+        ? this.filterDrillSetupEntries(setupEntries, setupPieceType, setupCategory, targetGroups).length : null;
       const recentDrillRecords = this.getRecentDrillAttemptRecords(30);
       const drillStatsEntryMap = new Map();
       [
@@ -7846,11 +7846,6 @@ class App extends React.Component {
                       <select
                         className="drill_select"
                         value={reviewMode ? this.state.algReviewGroup : this.state.drillFlowGroup}
-                        onFocus={() =>
-                          reviewMode
-                            ? this.loadAlgReviewOptions().catch((error) => console.warn("Failed to load alg review groups", error))
-                            : this.loadDrillFlowOptions().catch((error) => console.warn("Failed to load flow drill groups", error))
-                        }
                         onChange={(event) =>
                           reviewMode
                             ? this.setState({ algReviewGroup: event.target.value })
@@ -7863,6 +7858,16 @@ class App extends React.Component {
                         ))}
                       </select>
                     </label>
+                    {targetGroups.length > 0 && (
+                      <DrillTargets
+                        key={setupPieceType}
+                        groups={targetGroups}
+                        selectedStickers={targetSelection.selectedStickers}
+                        includeInverses={targetSelection.includeInverses}
+                        onChange={(selection) => this.setDrillTargets(setupPieceType, selection)}
+                        caseCount={caseCount}
+                      />
+                    )}
                   </div>
                   <label className="drill_select_label drill_last_seen_filter">
                     Last seen more than
@@ -7882,34 +7887,36 @@ class App extends React.Component {
                       <span>days ago</span>
                     </span>
                   </label>
-                  <div className="drill_prompt_mode_panel">
-                    <span className="drill_filter_label">Prompt mode</span>
-                    <div className="drill_mode_toggle" role="group" aria-label="Prompt mode">
-                      <button
-                        type="button"
-                        aria-pressed={this.state.drillDisplayMode === "current"}
-                        className={`drill_chip ${this.state.drillDisplayMode === "current" ? "drill_chip_active" : ""}`}
-                        onClick={() => this.setState({ drillDisplayMode: "current" })}
-                      >
-                        Current
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={this.state.drillDisplayMode === "next"}
-                        className={`drill_chip ${this.state.drillDisplayMode === "next" ? "drill_chip_active" : ""}`}
-                        onClick={() => this.setState({ drillDisplayMode: "next" })}
-                      >
-                        Think Ahead
-                      </button>
+                  {!reviewMode && (
+                    <div className="drill_prompt_mode_panel">
+                      <span className="drill_filter_label">Prompt mode</span>
+                      <div className="drill_mode_toggle" role="group" aria-label="Prompt mode">
+                        <button
+                          type="button"
+                          aria-pressed={this.state.drillDisplayMode === "current"}
+                          className={`drill_chip ${this.state.drillDisplayMode === "current" ? "drill_chip_active" : ""}`}
+                          onClick={() => this.setState({ drillDisplayMode: "current" })}
+                        >
+                          Current
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={this.state.drillDisplayMode === "next"}
+                          className={`drill_chip ${this.state.drillDisplayMode === "next" ? "drill_chip_active" : ""}`}
+                          onClick={() => this.setState({ drillDisplayMode: "next" })}
+                        >
+                          Think Ahead
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  {!this.state.drillLoading && (this.state.drillStatusMessage === "No algs found for this set" ||
-                    this.state.drillStatusMessage === "Could not load drill algs") ? (
+                  )}
+                  {!this.state.drillLoading && this.state.drillStatusMessage === "Could not load drill algs" ? (
                     <p className="drill_setup_status" role="status">{this.state.drillStatusMessage}</p>
                   ) : null}
                   <div className="drill_setup_actions">
-                    <button type="button" className="drill_action_button drill_start_button" onClick={this.startDrillSession} disabled={this.state.drillLoading}>
+                    <button type="button" className="drill_action_button drill_start_button" onClick={this.startDrillSession} disabled={this.state.drillLoading || caseCount === 0}>
                       {this.state.drillLoading ? "Loading..." : reviewMode ? "Start Alg Review" : "Start Flow"}
+                      {!this.state.drillLoading && caseCount !== null && ` · ${caseCount} ${caseCount === 1 ? "case" : "cases"}`}
                     </button>
                     {reviewMode && algReviewProgress ? (
                       <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.resumeAlgReviewProgress}>

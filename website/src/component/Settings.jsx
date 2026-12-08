@@ -1,4 +1,5 @@
 import React from "react";
+import { DEFAULT_LETTER_PAIRS } from "../utils/letterScheme";
 import "bootstrap/dist/css/bootstrap.css";
 import Tab from "react-bootstrap/Tab";
 import Tabs from "react-bootstrap/Tabs";
@@ -144,59 +145,7 @@ class Setting extends React.Component {
       window.location.reload();
     }
   };
-  get_letter_pair_dict = () => {
-    let letter_pair_dict = {
-      UBL: "A",
-      UBR: "B",
-      UFR: "C",
-      UFL: "D",
-      LBU: "E",
-      LFU: "F",
-      LFD: "G",
-      LDB: "H",
-      FUL: "I",
-      FUR: "J",
-      FRD: "K",
-      FDL: "L",
-      RFU: "M",
-      RBU: "N",
-      RBD: "O",
-      RFD: "P",
-      BUR: "Q",
-      BUL: "R",
-      BLD: "S",
-      BRD: "T",
-      DFL: "U",
-      DFR: "V",
-      DBR: "W",
-      DBL: "X",
-      UB: "A",
-      UR: "B",
-      UF: "C",
-      UL: "D",
-      LU: "E",
-      LF: "F",
-      LD: "G",
-      LB: "H",
-      FU: "I",
-      FR: "J",
-      FD: "K",
-      FL: "L",
-      RU: "M",
-      RB: "N",
-      RD: "O",
-      RF: "P",
-      BU: "Q",
-      BL: "R",
-      BD: "S",
-      BR: "T",
-      DF: "U",
-      DR: "V",
-      DB: "W",
-      DL: "X",
-    };
-    return letter_pair_dict;
-  };
+  get_letter_pair_dict = () => ({ ...DEFAULT_LETTER_PAIRS });
   render_embedded_settings = () => {
     const connected = this.props.cubeConnected;
     return (

@@ -1185,6 +1185,7 @@ describe("solve details view data", () => {
       case_code: "AB",
       piece_type: "edge",
       category: "Set",
+      alg: "R",
       last_seen_at: "2026-07-09T00:00:00.000Z",
     };
     const exactBoundary = {
@@ -1192,6 +1193,7 @@ describe("solve details view data", () => {
       case_code: "CD",
       piece_type: "edge",
       category: "Set",
+      alg: "U",
       last_seen_at: "2026-07-08T00:00:00.000Z",
     };
     const older = {
@@ -1199,6 +1201,7 @@ describe("solve details view data", () => {
       case_code: "EF",
       piece_type: "edge",
       category: "Set",
+      alg: "F",
       last_seen_at: "2026-07-01T00:00:00.000Z",
     };
     app.loadAlgReviewOptions = jest.fn(() =>
@@ -1219,7 +1222,56 @@ describe("solve details view data", () => {
     nowSpy.mockRestore();
   });
 
-  it("hydrates saved Alg Review progress before resuming", async () => {
+  it.each(["memo-flow", "alg-review"])("starts %s with distinct matching library cases and their saved inverses", async (mode) => {
+    const app = new App();
+    app.setState = (update) => Object.assign(app.state, typeof update === "function" ? update(app.state) : update);
+    app.waitForAlgLibrary = jest.fn().mockResolvedValue();
+    app.setState({
+      drillMode: mode, algReviewPieceType: "corner", drillPieceTypes: ["corner"],
+      algReviewGroup: "Practice", drillFlowGroup: "Practice", drillLastSeenMinimumDays: 7,
+    });
+    app.setDrillTargets("corner", { selectedStickers: ["UBR", "UFL"], includeInverses: true });
+
+    const entry = (caseCode, memo, alg, changes = {}) => ({
+      piece_type: "corner", case_code: caseCode, memo_word: memo, alg,
+      category: "Practice", last_seen_at: "2020-01-01T00:00:00Z", ...changes,
+    });
+    const direct = entry("BA", "Bat", "R U");
+    const inverse = entry("AB", "Abbey", "L D");
+    const bothSelected = entry("BD", "Bed", "F R");
+    getAlgLibraryEntries.mockResolvedValueOnce({ entries: [
+      direct, inverse, bothSelected,
+      entry("AB", "Duplicate", "R"),
+      entry("BT", "Wrong category", "B", { category: "Other" }),
+      entry("DX", "Recent", "U", { last_seen_at: new Date().toISOString() }),
+      entry("BF", "No algorithm", ""),
+      entry("AV", "Outside targets", "R"),
+    ] });
+
+    await app.startDrillSession();
+
+    expect(app.state.drillSessionActive).toBe(true);
+    expect(app.state.drillQueue).toHaveLength(3);
+    expect(app.state.drillQueue).toEqual(expect.arrayContaining([direct, inverse, bothSelected]));
+  });
+
+  it.each([
+    { selectedStickers: ["UBR"], remaining: [] },
+    { selectedStickers: ["UBR", "BUR", "UFL"], remaining: ["UFL"] },
+  ])("updates selected targets $selectedStickers when their corner becomes the buffer", ({ selectedStickers, remaining }) => {
+    const app = new App();
+    app.state.parse_settings = { ...app.state.parse_settings, CORNER_BUFFER: "UFR" };
+    app.state.drillTargetsByType = { corner: { selectedStickers, includeInverses: true } };
+    expect(app.getDrillTargetSelection("corner")).toEqual({ selectedStickers, includeInverses: true });
+
+    app.state.parse_settings = { ...app.state.parse_settings, CORNER_BUFFER: "RBU" };
+
+    expect(app.getDrillTargetSelection("corner")).toEqual({
+      selectedStickers: remaining, includeInverses: remaining.length > 0,
+    });
+  });
+
+  it.each(["legacy", "targeted"])("hydrates and resumes a %s Alg Review session with its target selection", async (kind) => {
     const app = new App();
     app.setState = (update, callback) => {
       const nextState = typeof update === "function" ? update(app.state, app.props) : update;
@@ -1238,17 +1290,24 @@ describe("solve details view data", () => {
         nextEntry: null,
       })
     );
+    const edgeTargets = { selectedStickers: ["UR"], includeInverses: true };
+    const cornerTargets = { selectedStickers: ["UBR"], includeInverses: false };
     app.state = {
       ...app.state,
-      algReviewProgress: {
-        pieceType: "edge",
-        group: "all",
-        queue: [staleEntry],
-        currentIndex: 0,
-        currentEntry: staleEntry,
-        nextEntry: null,
-      },
+      algReviewPieceType: "edge",
+      drillQueue: [staleEntry],
+      drillCurrentEntry: staleEntry,
+      drillTargetsByType: { edge: edgeTargets, corner: cornerTargets },
     };
+    app.pauseDrillSession();
+    const saved = JSON.parse(localStorage.getItem("algReviewProgress"));
+    expect(saved.targetSelection).toEqual(edgeTargets);
+    if (kind === "legacy") delete saved.targetSelection;
+    localStorage.setItem("algReviewProgress", JSON.stringify(saved));
+    app.setState({
+      algReviewProgress: null,
+      drillTargetsByType: { edge: { selectedStickers: ["BU"], includeInverses: false }, corner: cornerTargets },
+    });
 
     await app.resumeAlgReviewProgress();
 
@@ -1257,6 +1316,11 @@ describe("solve details view data", () => {
     expect(app.state.drillCurrentEntry.memo_word).toBe("new");
     expect(app.state.drillQueue[0].memo_word).toBe("new");
     expect(app.state.drillLoading).toBe(false);
+    expect(app.state.drillTargetsByType).toEqual({
+      edge: kind === "legacy" ? { selectedStickers: [], includeInverses: false } : edgeTargets,
+      corner: cornerTargets,
+    });
+    localStorage.removeItem("algReviewProgress");
   });
   it("keeps Alg Review targets canonical while orienting live attempts", () => {
     normalizeForOrientation.mockImplementation((_scramble, solve, orientation) => {
