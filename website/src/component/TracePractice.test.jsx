@@ -7,7 +7,7 @@ jest.mock("cubing/alg", () => ({}));
 jest.mock("cubing/kpuzzle", () => ({}));
 jest.mock("cubing/puzzles", () => ({}));
 jest.mock("./TraceCube", () => ({ slotMap, highlight }) => (
-  <output data-testid="cube" data-marked={highlight} data-occupant={slotMap[highlight]} />
+  <output data-testid="cube" data-marked={highlight} data-occupant={slotMap?.[highlight]} />
 ));
 
 const currentSlot = () => screen.getByTestId("cube").dataset.marked;
@@ -99,4 +99,53 @@ it("accepts unmodified hardware letters while preserving shortcuts and typing in
   pressKey(key);
   expect(currentSlot()).not.toBe(originalSlot);
   expect(screen.getByText("1/1 first try")).toBeTruthy();
+});
+
+it("starts a fresh chain with precisely the selected target count", () => {
+  render(<TracePractice />);
+  fireEvent.click(screen.getByRole("button", { name: "Trace chain" }));
+  for (const n of [1, 3, 6]) {
+    fireEvent.change(screen.getByLabelText("Chain length"), { target: { value: String(n) } });
+    expect(screen.getByLabelText("Trace so far").children).toHaveLength(n);
+    for (let i = 0; i < n; i++) tapLetter(answer());
+    expect(screen.getByText(/· Complete$/)).toBeTruthy();
+    expect(screen.getByText(`${n}/${n} first try`)).toBeTruthy();
+  }
+});
+
+it("starts the timer on demand, measures each phase and freezes it on the last edge", () => {
+  let now = 7000;
+  jest.spyOn(performance, "now").mockImplementation(() => now);
+  jest.spyOn(Math, "random").mockReturnValue(.3);
+  render(<TracePractice />);
+  fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
+  expect(screen.queryByRole("timer")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Letter pad" })).toBeNull();
+  now += 12000;
+  fireEvent.click(screen.getByRole("button", { name: "Start timed" }));
+  const start = now;
+  let cornerTime = null;
+  let count = 0;
+  while (screen.queryByRole("group", { name: "Letter pad" })) {
+    expect(count++).toBeLessThan(40);
+    const corner = currentSlot().length === 3;
+    if (!corner && cornerTime === null) cornerTime = now - start;
+    now += corner ? 400 : 700;
+    const isBreak = screen.queryByText(/Cycle break ·/);
+    tapLetter(isBreak ? DEFAULT_LETTER_PAIRS[currentSlot()] : answer());
+  }
+  expect(cornerTime).toBeGreaterThan(0);
+  const expectedTotal = ((now - start) / 1000).toFixed(2);
+  now += 90000;
+  expect(screen.queryByRole("timer")).toBeNull();
+  expect(screen.getByLabelText("Total time").textContent).toBe(expectedTotal);
+  expect(screen.getByLabelText("Corners time").textContent).toBe((cornerTime / 1000).toFixed(2));
+  expect(screen.getByLabelText("Edges time").textContent).toBe((Number(expectedTotal) - cornerTime / 1000).toFixed(2));
+  expect(screen.getByText(`${count}/${count} first try`)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "New scramble" }));
+  fireEvent.click(screen.getByRole("button", { name: "Untimed" }));
+  expect(screen.getByRole("group", { name: "Letter pad" })).toBeTruthy();
+  expect(screen.queryByRole("timer")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  expect(screen.getByRole("button", { name: "Start timed" })).toBeTruthy();
 });

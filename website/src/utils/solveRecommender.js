@@ -112,7 +112,7 @@ function stickerToLetter(sticker, letterPairs) {
   return letterPairs[canonicalSticker] || canonicalSticker;
 }
 
-function parseCycleBreakPreference(settings = {}) {
+export function parseCycleBreakPreference(settings = {}) {
   const configured = settings.RECOMMENDED_CYCLE_BREAK_PRIORITY;
   if (Array.isArray(configured)) {
     return configured.map((value) => String(value).trim()).filter(Boolean);
@@ -379,7 +379,7 @@ function oddParityTarget(targets) {
   return targets.length % 2 === 1 ? targets[targets.length - 1] : null;
 }
 
-function buildPieceRecommendation({
+export function buildPieceRecommendation({
   slotMap,
   pieces,
   buffer,

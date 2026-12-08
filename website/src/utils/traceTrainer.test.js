@@ -1,14 +1,14 @@
+import { DEFAULT_LETTER_PAIRS } from "./letterScheme";
+import { toCanonicalStickerName } from "./localCommParser";
+import { reidCornerOrder, reidEdgeOrder } from "./solveRecommender";
+import { createTraceRound, getTracePairs, matchesTraceAnswer } from "./traceTrainer";
+
 // The trainer constructs legal cube states directly and shares the production
 // sticker mapping/tracing functions. These optional cubing ESM imports are used
 // only by the solve parser's scramble entry point.
 jest.mock("cubing/alg", () => ({}));
 jest.mock("cubing/kpuzzle", () => ({}));
 jest.mock("cubing/puzzles", () => ({}));
-
-import { DEFAULT_LETTER_PAIRS } from "./letterScheme";
-import { toCanonicalStickerName } from "./localCommParser";
-import { reidCornerOrder, reidEdgeOrder } from "./solveRecommender";
-import { createTraceRound, getTracePairs, matchesTraceAnswer } from "./traceTrainer";
 
 const centerFaces = "URFDLB".split("");
 const allSlots = [...Object.keys(DEFAULT_LETTER_PAIRS), ...centerFaces].sort();
@@ -22,7 +22,7 @@ function seededRandom(seed) {
   };
 }
 
-function checkOrbit(slotMap, pieces) {
+function checkOrbit(slotMap, pieces, expectedParity = 0) {
   const pieceStickers = pieces.map(orientations);
   const permutation = [];
   let totalOrientation = 0;
@@ -37,7 +37,8 @@ function checkOrbit(slotMap, pieces) {
   }
   expect(totalOrientation % pieces[0].length).toBe(0);
   const inversions = permutation.reduce((total, index, i) => total + permutation.slice(i + 1).filter((later) => index > later).length, 0);
-  expect(inversions % 2).toBe(0);
+  expect(new Set(permutation).size).toBe(pieces.length);
+  expect(inversions % 2).toBe(expectedParity);
 }
 
 it.each(["edge", "corner"])("identifies all 24 %s stickers on a solved cube, including the buffer", (pieceType) => {
@@ -151,4 +152,105 @@ it("matches whole scheme tokens and rejects invalid supplied sticker pairs", () 
   for (const targetStickers of [["UB", "BU"], ["UF", "UR"], ["LU", "?"], ["UR"]]) {
     expect(createTraceRound({ pieceType: "edge", settings, targetStickers })).toBeNull();
   }
+});
+
+it.each(["edge", "corner"])("makes a closed, legal %s buffer chain of exactly 1–6 sticker targets", (pieceType) => {
+  for (let chainLength = 1; chainLength <= 6; chainLength += 1) {
+    const { slotMap, targets, buffer } = createTraceRound({
+      mode: "chain", pieceType, chainLength, settings: { EDGES_BUFFER: "BU", CORNER_BUFFER: "RBU" },
+      random: seededRandom(47 + chainLength),
+    });
+    expect(targets).toHaveLength(chainLength);
+    checkOrbit(slotMap, reidEdgeOrder, chainLength % 2);
+    checkOrbit(slotMap, reidCornerOrder, chainLength % 2);
+    let current = buffer;
+    for (const target of targets) {
+      expect(target.source).toBe(current);
+      expect(target.sticker).toBe(slotMap[current]);
+      expect(target.letter).toBe(DEFAULT_LETTER_PAIRS[target.sticker]);
+      current = target.sticker;
+    }
+    expect(slotMap[current]).toBe(buffer);
+  }
+});
+
+it("traces both phases of one legal scramble with the configured buffers, scheme and cycle breaks", () => {
+  const labels = Object.fromEntries(Object.keys(DEFAULT_LETTER_PAIRS).map((slot) => [slot, "△" + slot]));
+  const priority = Object.values(labels).reverse();
+  const settings = {
+    EDGES_BUFFER: "DR", CORNER_BUFFER: "LBU", LETTER_PAIRS_DICT: JSON.stringify(labels),
+    RECOMMENDED_CYCLE_BREAK_PRIORITY: JSON.stringify(priority),
+  };
+  const parities = new Set();
+  const specials = new Set();
+  let breaks = 0;
+  for (let seed = 1; seed <= 12; seed += 1) {
+    const round = createTraceRound({ mode: "full", settings, random: seededRandom(4740 + seed) });
+    const { phases, slotMap, targets, hasParity } = round;
+    parities.add(hasParity);
+    expect(phases.map((p) => [p.pieceType, p.buffer])).toEqual([["corner", "LBU"], ["edge", "DR"]]);
+    expect(targets).toEqual(phases.flatMap((p) => p.targets));
+    expect(Object.keys(slotMap).sort()).toEqual(allSlots);
+    expect(Object.values(slotMap).sort()).toEqual(allSlots);
+    expect(centerFaces.every((face) => slotMap[face] === face)).toBe(true);
+    for (const phase of phases) {
+      const pieces = phase.pieceType === "corner" ? reidCornerOrder : reidEdgeOrder;
+      checkOrbit(slotMap, pieces, Number(hasParity));
+      const cubies = pieces.map(orientations);
+      const slotsAt = (sticker) => {
+        const cubie = cubies.find((slots) => slots.includes(sticker));
+        const i = cubie.indexOf(sticker);
+        return [...cubie.slice(i), ...cubie.slice(0, i)];
+      };
+      const remaining = { ...slotMap };
+      const bufferSlots = slotsAt(phase.buffer);
+      let source = phase.buffer;
+      for (const target of phase.targets) {
+        expect(target.pieceType).toBe(phase.pieceType);
+        expect(target.buffer).toBe(phase.buffer);
+        expect(target.letter).toBe(labels[target.sticker]);
+        if (target.isCycleBreak) {
+          breaks += 1;
+          expect(bufferSlots).toContain(remaining[phase.buffer]);
+          const eligible = cubies
+            .filter((cubie) => !cubie.includes(phase.buffer) && !cubie.includes(remaining[cubie[0]]))
+            .flat().map((slot) => labels[slot]);
+          expect(target.letter).toBe(priority.find((label) => eligible.includes(label)));
+          expect(target.source).toBe(target.sticker);
+        } else {
+          expect(target.source).toBe(source);
+          expect(slotMap[target.source]).toBe(target.sticker);
+          expect(remaining[phase.buffer]).toBe(target.sticker);
+        }
+        source = target.sticker;
+        const targetSlots = slotsAt(target.sticker);
+        for (const [i, b] of bufferSlots.entries()) {
+          const t = targetSlots[i];
+          [remaining[b], remaining[t]] = [remaining[t], remaining[b]];
+        }
+      }
+      // Permutations are now solved. The first Reid sticker names any residual flip/twist.
+      expect(cubies.every((cubie) => cubie.includes(remaining[cubie[0]]))).toBe(true);
+      const expectedSpecials = cubies.filter(([first]) => remaining[first] !== first)
+        .map(([first]) => labels[first]);
+      expect(phase.orientationLetters).toEqual(expectedSpecials);
+      if (expectedSpecials.length) specials.add(phase.pieceType);
+      expect(phase.targets.length % 2).toBe(Number(hasParity));
+      expect(phase.parityLetter).toBe(hasParity ? phase.targets[phase.targets.length - 1].letter : null);
+    }
+  }
+  expect([...parities].sort()).toEqual([false, true]);
+  expect([...specials].sort()).toEqual(["corner", "edge"]);
+  expect(breaks).toBeGreaterThan(0);
+});
+
+it("handles orientation-only phases and keeps a drill traceable when all permutations start solved", () => {
+  const round = createTraceRound({ mode: "full", random: () => 0.999 });
+  const [corners, edges] = round.phases;
+  expect(corners.targets).toHaveLength(0);
+  expect(corners.orientationLetters.length).toBeGreaterThan(0);
+  expect(edges.targets.length).toBeGreaterThan(0);
+  expect(round.targets).toEqual(edges.targets);
+  checkOrbit(round.slotMap, reidEdgeOrder);
+  checkOrbit(round.slotMap, reidCornerOrder);
 });

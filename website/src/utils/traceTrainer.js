@@ -1,7 +1,9 @@
 import { getDrillTargetGroups } from "./drillTargets";
 import { toCanonicalStickerName } from "./localCommParser";
 import {
+  buildPieceRecommendation,
   buildSlotStickerMapFromState,
+  parseCycleBreakPreference,
   reidCornerOrder,
   reidEdgeOrder,
   traceMemoTargetsFromSlotMap,
@@ -57,7 +59,81 @@ function canonicalMap(slotMap) {
   ]));
 }
 
-export function createTraceRound({ mode = "pair", pieceType = "edge", settings = {}, previousSticker, targetStickers, random = Math.random } = {}) {
+function swap(permutation, a, b) {
+  [permutation[a], permutation[b]] = [permutation[b], permutation[a]];
+}
+
+function randomOrbit(pieces, random) {
+  const orbit = solvedOrbit(pieces);
+  const { permutation, orientation } = orbit;
+  const faces = pieces[0].length;
+  let odd = false;
+  let total = 0;
+  for (let i = pieces.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    if (i !== j) {
+      swap(permutation, i, j);
+      odd = !odd;
+    }
+    orientation[i] = Math.floor(random() * faces);
+    total += orientation[i];
+  }
+  orientation[0] = (faces - total % faces) % faces;
+  return { orbit, odd };
+}
+
+function stickerLetters(groups) {
+  return Object.fromEntries(groups.flatMap(({ stickers }) => stickers.map(({ id, letter }) => [id, letter])));
+}
+
+function buildTraceSteps(details, pieceType, buffer) {
+  let nextSource = buffer;
+  return details.map(({ letter, sticker: reid, isCycleBreak }) => {
+    const sticker = toCanonicalStickerName(reid);
+    // A break selects a new home position. From then on, follow the occupant
+    // at the previous target's home on the same scrambled cube.
+    const source = isCycleBreak ? sticker : nextSource;
+    nextSource = sticker;
+    return { pieceType, buffer, source, sticker, letter, isCycleBreak };
+  });
+}
+
+function createFullRound(settings, random) {
+  const corners = randomOrbit(reidCornerOrder, random);
+  const edges = randomOrbit(reidEdgeOrder, random);
+  if (edges.odd !== corners.odd) swap(edges.orbit.permutation, 0, 1);
+  // Orientation-only phases are valid. If the entire cube lacks trace targets,
+  // give it a single even cycle so the drill can start without rerolling.
+  if ([corners, edges].every(({ orbit }) => orbit.permutation.every((piece, slot) => piece === slot))) {
+    const permutation = edges.orbit.permutation;
+    [permutation[0], permutation[1], permutation[2]] = [1, 2, 0];
+  }
+  const rawMap = buildSlotStickerMapFromState({ CORNERS: corners.orbit, EDGES: edges.orbit });
+  const slotMap = canonicalMap(rawMap);
+  const cycleBreakPreferences = parseCycleBreakPreference(settings);
+  const phases = ["corner", "edge"].map((pieceType) => {
+    const corner = pieceType === "corner";
+    const buffer = getTraceBuffer(pieceType, settings);
+    const stickers = corner ? cornerStickers : edgeStickers;
+    const groups = getDrillTargetGroups(pieceType, settings, { includeBuffer: true });
+    const trace = buildPieceRecommendation({
+      slotMap: rawMap, pieces: corner ? reidCornerOrder : reidEdgeOrder,
+      buffer: stickers[buffer].reid, letterPairs: stickerLetters(groups), cycleBreakPreferences,
+      type: pieceType,
+    });
+    const targets = buildTraceSteps(trace.targetDetails, pieceType, buffer);
+    return {
+      pieceType, buffer, targets, orientationLetters: trace.specialLabels,
+      parityLetter: targets.length % 2 ? targets[targets.length - 1].letter : null,
+    };
+  });
+  return { mode: "full", slotMap, targets: phases.flatMap((phase) => phase.targets), phases, hasParity: corners.odd };
+}
+
+export function createTraceRound({
+  mode = "pair", pieceType = "edge", settings = {}, previousSticker, targetStickers, chainLength, random = Math.random,
+} = {}) {
+  if (mode === "full") return createFullRound(settings, random);
   const corner = pieceType === "corner";
   const stickers = corner ? cornerStickers : edgeStickers;
   const pieces = corner ? reidCornerOrder : reidEdgeOrder;
@@ -73,12 +149,15 @@ export function createTraceRound({ mode = "pair", pieceType = "edge", settings =
     return {
       mode, pieceType, buffer,
       slotMap: canonicalMap(buildSlotStickerMapFromState(state)),
-      targets: [{ source: id, sticker: id, letter }],
+      targets: [{ pieceType, buffer, source: id, sticker: id, letter, isCycleBreak: false }],
     };
   }
 
   const pool = groups.filter((group) => !group.stickers.some(({ id }) => id === buffer));
-  const length = mode === "chain" ? pick([4, 6]) : 2;
+  let length = 2;
+  if (mode === "chain") {
+    length = Number.isInteger(chainLength) ? Math.max(1, Math.min(6, chainLength)) : pick([4, 6]);
+  }
   const cycle = [stickers[buffer]];
   for (let i = 0; i < length; i += 1) {
     const index = targetStickers
@@ -89,8 +168,7 @@ export function createTraceRound({ mode = "pair", pieceType = "edge", settings =
     cycle.push(stickers[targetStickers ? targetStickers[i] : pick(piece.stickers).id]);
   }
 
-  // Cycle an odd number of cubies to keep permutation parity even. Aligning the
-  // chosen stickers, including the return to the buffer, balances all orientations.
+  // Aligning the chosen stickers all the way back to the buffer balances orientations.
   const orbit = corner ? state.CORNERS : state.EDGES;
   const faces = buffer.length;
   cycle.forEach((slot, i) => {
@@ -99,17 +177,19 @@ export function createTraceRound({ mode = "pair", pieceType = "edge", settings =
     orbit.orientation[slot.pieceIndex] = (occupant.orientation - slot.orientation + faces) % faces;
   });
 
+  if (length % 2) {
+    // An odd target count makes the cycle odd. Match it with a transposition
+    // in the other orbit; the active buffer cycle still has exactly this many targets.
+    const other = corner ? state.EDGES.permutation : state.CORNERS.permutation;
+    const first = Math.floor(random() * other.length);
+    const second = (first + 1 + Math.floor(random() * (other.length - 1))) % other.length;
+    swap(other, first, second);
+  }
+
   const slotMap = buildSlotStickerMapFromState(state);
-  const letterPairs = Object.fromEntries(groups.flatMap(({ stickers: group }) =>
-    group.map(({ id, letter }) => [id, letter])
-  ));
+  const letterPairs = stickerLetters(groups);
   const trace = traceMemoTargetsFromSlotMap({ slotMap, buffer: stickers[buffer].reid, pieces, letterPairs });
-  let source = buffer;
-  const targets = trace.targetDetails.map(({ sticker, letter }) => {
-    const target = { source, sticker: toCanonicalStickerName(sticker), letter };
-    source = target.sticker;
-    return target;
-  });
+  const targets = buildTraceSteps(trace.targetDetails, pieceType, buffer);
   return { mode, pieceType, buffer, slotMap: canonicalMap(slotMap), targets };
 }
 

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import TraceCube from "./TraceCube";
+import { TraceClock, FullTraceResult } from "./FullTraceResult";
 import { getDrillTargetGroups } from "../utils/drillTargets";
 import { createTraceRound, matchesTraceAnswer } from "../utils/traceTrainer";
 import "./TracePractice.css";
@@ -8,6 +9,7 @@ const modes = [
   ["identify", "Identify", "Identify"],
   ["pair", "Trace pair", "Pair"],
   ["chain", "Trace chain", "Chain"],
+  ["full", "Full scramble", "Full"],
 ];
 
 const alphabet = Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
@@ -90,43 +92,69 @@ export function useLetterKeys({ letters, containerRef, onLetter, onPasteAnswer, 
   return [typed, clearTyped];
 }
 
-function TraceExercise({ settings, mode, pieceType, containerRef }) {
-  const makeRound = (previousSticker) => createTraceRound({ settings, mode, pieceType, previousSticker });
-  const [round, setRound] = useState(() => makeRound());
-  const [letters] = useState(() => getDrillTargetGroups(pieceType, settings, { includeBuffer: true })
-    .flatMap(({ stickers }) => stickers.map(({ letter }) => letter)));
+function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, onLengthChange }) {
+  const full = mode === "full";
+  const identify = mode === "identify";
+  const makeRound = (previousSticker) => createTraceRound({ settings, mode, pieceType, previousSticker, chainLength: chainLength || undefined });
+  const [round, setRound] = useState(() => full ? null : makeRound());
   const [position, setPosition] = useState(0);
   const [feedback, setFeedback] = useState("");
   const [revealed, setRevealed] = useState(false);
   const [missed, setMissed] = useState(false);
   const [score, setScore] = useState({ firstTry: 0, total: 0 });
+  const [startedAt, setStartedAt] = useState(null);
+  const [cornerSplit, setCornerSplit] = useState(0);
+  const [finishedAt, setFinishedAt] = useState(null);
   const exercise = useRef(null);
-  const step = round.targets[position];
-  const identify = mode === "identify";
-
+  const step = round?.targets[position];
+  const activePiece = step?.pieceType || pieceType;
+  const letters = useMemo(() => getDrillTargetGroups(activePiece, settings, { includeBuffer: true })
+    .flatMap(({ stickers }) => stickers.map(({ letter }) => letter)), [activePiece, settings]);
+  const corners = full && round ? round.phases[0].targets.length : 0;
+  const timed = startedAt !== null;
   const [typed, clearTyped] = useLetterKeys({
-    letters, containerRef, onLetter: checkAnswer, onPasteAnswer: (value) => checkAnswer(value, true), disabled: !step,
+    letters, containerRef, onLetter: checkAnswer, onPasteAnswer: (value) => checkAnswer(value, !timed), disabled: !step,
   });
 
-  // This focus target accepts hardware keys without opening a software keyboard.
+  const ready = full && !round;
   useEffect(() => {
-    if (!document.activeElement?.closest(".trace_toolbar")) {
+    if (!ready && !document.activeElement?.closest(".trace_toolbar")) {
       const focusTarget = exercise.current?.querySelector(".trace_cube_view") || exercise.current;
       focusTarget?.focus({ preventScroll: true });
     }
-  }, []);
+  }, [ready]);
+
+  function startFull(withTimer) {
+    const scramble = makeRound();
+    const now = performance.now();
+    setRound(scramble);
+    setPosition(0);
+    setFeedback("");
+    setRevealed(false);
+    setMissed(false);
+    setScore({ firstTry: 0, total: 0 });
+    setStartedAt(withTimer ? now : null);
+    setCornerSplit(0);
+    setFinishedAt(scramble.targets.length ? null : now);
+    clearTyped();
+  }
 
   function advance(count, skipped = false) {
+    const now = full ? performance.now() : null;
     const next = position + count;
     const complete = next === round.targets.length;
-    const shown = round.targets.slice(complete ? 0 : position, next).map(({ letter }) => letter).join(" ");
+    const shown = round.targets.slice(complete && !full ? 0 : position, next).map(({ letter }) => letter).join(" ");
     const firstTry = count - (missed || revealed || skipped ? 1 : 0);
     setScore((previous) => ({ firstTry: previous.firstTry + firstTry, total: previous.total + count }));
     setFeedback(skipped ? `Shown · ${step.letter}` : !identify && complete ? `${shown} · Complete` : `${shown} ✓`);
     clearTyped();
     setRevealed(false);
     setMissed(false);
-    if (complete) {
+    if (full) {
+      if (timed && position < corners && next >= corners) setCornerSplit(now - startedAt);
+      if (complete) setFinishedAt(now);
+      setPosition(next);
+    } else if (complete) {
       setRound(makeRound(identify ? step.sticker : undefined));
       setPosition(0);
     } else {
@@ -136,7 +164,8 @@ function TraceExercise({ settings, mode, pieceType, containerRef }) {
 
   function checkAnswer(value, allowSequence = false) {
     if (!value.trim() || !step) return;
-    const remaining = allowSequence ? round.targets.slice(position) : [step];
+    const phaseEnd = full && position < corners ? corners : round.targets.length;
+    const remaining = allowSequence ? round.targets.slice(position, phaseEnd) : [step];
     const expected = [];
     for (const target of remaining) {
       expected.push(target.letter);
@@ -161,19 +190,50 @@ function TraceExercise({ settings, mode, pieceType, containerRef }) {
     }
   }
 
+  if (ready) {
+    return (
+      <div className="trace_exercise trace_full_intro">
+        <TraceCube orientation={settings.CUBE_OREINTATION} />
+        <div className="trace_answer_panel trace_start_panel">
+          <h2>Corners → Edges</h2>
+          <button type="button" className="trace_start" onClick={() => startFull(true)}>Start timed</button>
+          <button type="button" className="trace_reveal" onClick={() => startFull(false)}>Untimed</button>
+        </div>
+      </div>
+    );
+  }
+  if (full && finishedAt !== null) {
+    return <FullTraceResult round={round} score={score} elapsed={timed ? finishedAt - startedAt : null}
+      cornerSplit={cornerSplit} onNew={() => setRound(null)} />;
+  }
   if (!step) return <p className="trace_practice_empty">No targets available for this letter scheme.</p>;
+  const phase = full ? round.phases[activePiece === "corner" ? 0 : 1] : null;
+  const phasePosition = activePiece === "edge" && full ? position - corners : position;
+  const phaseName = activePiece === "corner" ? "Corners" : "Edges";
+  let progress = `${round.buffer} buffer · ${position + 1} of ${round.targets.length}`;
+  if (identify) progress = pieceType === "edge" ? "Edge sticker" : "Corner sticker";
+  if (full) progress = `${phaseName} · ${phasePosition + 1} of ${phase.targets.length}`;
 
   return (
-    <div className="trace_exercise" ref={exercise} tabIndex={-1} role="group" aria-label="Trace exercise">
-      <TraceCube slotMap={round.slotMap} highlight={step.source} orientation={settings.CUBE_OREINTATION} />
+    <div className="trace_exercise" data-timed={timed} ref={exercise} tabIndex={-1} role="group" aria-label="Trace exercise">
+      <TraceCube slotMap={round.slotMap} highlight={step.source} locationTarget={step.isCycleBreak} orientation={settings.CUBE_OREINTATION} />
       <div className="trace_answer_panel">
         <div className="trace_progress">
-          <span>{identify ? (pieceType === "edge" ? "Edge sticker" : "Corner sticker") : `${round.buffer} buffer · ${position + 1} of ${round.targets.length}`}</span>
+          {mode === "chain" ? (
+            <label className="trace_chain_length">
+              <select aria-label="Chain length" value={chainLength} onChange={(event) => onLengthChange(Number(event.target.value))}>
+                {[1, 2, 3, 4, 5, 6].map((n) => <option value={n} key={n}>{n} {n === 1 ? "target" : "targets"}</option>)}
+                <option value={0}>4 or 6</option>
+              </select>
+              <span className="trace_chain_buffer">{round.buffer} buffer</span>
+            </label>
+          ) : <span>{progress}</span>}
+          {timed && <TraceClock startedAt={startedAt} />}
           <button type="button" className="trace_reveal" onClick={handleReveal}>
             {revealed ? "Next" : "Reveal"}
           </button>
         </div>
-        {!identify && (
+        {!full && !identify && (
           <div className="trace_sequence" aria-label="Trace so far">
             {round.targets.map(({ letter }, index) => (
               <span key={index} className={index === position ? "trace_sequence_current" : ""}>
@@ -185,8 +245,12 @@ function TraceExercise({ settings, mode, pieceType, containerRef }) {
         <LetterPad letters={letters} onLetter={checkAnswer} />
         <div className="trace_result">
           <span className={missed && !revealed ? "trace_feedback trace_missed" : "trace_feedback"}
-            role="status" aria-live="polite" aria-atomic="true">{typed || feedback}</span>
-          {score.total > 0 && <span className="trace_score">{score.firstTry}/{score.total} first try</span>}
+            role="status" aria-live="polite" aria-atomic="true">
+            {step.isCycleBreak && !revealed && <span className="trace_break_cue">Cycle break · </span>}
+            {typed || (step.isCycleBreak && !missed ? "name position" : feedback)}
+          </span>
+          {full ? <button type="button" className="trace_restart" onClick={() => setRound(null)}>Restart</button>
+            : score.total > 0 && <span className="trace_score">{score.firstTry}/{score.total} first try</span>}
         </div>
       </div>
     </div>
@@ -197,24 +261,33 @@ export default function TracePractice({ settings = {} }) {
   const containerRef = useRef(null);
   const [pieceType, setPieceType] = useState("edge");
   const [mode, setMode] = useState("identify");
+  const [chainLength, setChainLength] = useState(4);
   const exerciseKey = JSON.stringify([mode, pieceType, settings.LETTER_PAIRS_DICT,
-    settings.CORNER_BUFFER, settings.EDGES_BUFFER, settings.CUBE_OREINTATION]);
+    settings.CORNER_BUFFER, settings.EDGES_BUFFER, settings.CUBE_OREINTATION, settings.RECOMMENDED_CYCLE_BREAK_PRIORITY, chainLength]);
   return (
     <section className="trace_practice" ref={containerRef} aria-label="Trace practice">
       <div className="trace_toolbar">
         <div className="trace_choices" role="group" aria-label="Exercise">
           {modes.map(([value, label, shortLabel]) => (
             <button key={value} type="button" aria-label={label} aria-pressed={mode === value} onClick={() => setMode(value)}>
-              <span className="trace_long_label">{label}</span><span className="trace_short_label">{shortLabel}</span>
+              <span className="trace_long_label">{label}</span><span className="trace_short_label">{value === "full" && mode === "full" ? label : shortLabel}</span>
             </button>
           ))}
         </div>
-        <div className="trace_choices" role="group" aria-label="Pieces">
-          <button type="button" aria-pressed={pieceType === "edge"} onClick={() => setPieceType("edge")}>Edges</button>
-          <button type="button" aria-pressed={pieceType === "corner"} onClick={() => setPieceType("corner")}>Corners</button>
-        </div>
+        {mode !== "full" && (
+          <React.Fragment>
+            <div className="trace_choices trace_piece_buttons" role="group" aria-label="Pieces">
+              <button type="button" aria-pressed={pieceType === "edge"} onClick={() => setPieceType("edge")}>Edges</button>
+              <button type="button" aria-pressed={pieceType === "corner"} onClick={() => setPieceType("corner")}>Corners</button>
+            </div>
+            <select className="trace_piece_select" aria-label="Trace pieces" value={pieceType} onChange={(event) => setPieceType(event.target.value)}>
+              <option value="edge">Edges</option><option value="corner">Corners</option>
+            </select>
+          </React.Fragment>
+        )}
       </div>
-      <TraceExercise key={exerciseKey} containerRef={containerRef} settings={settings} mode={mode} pieceType={pieceType} />
+      <TraceExercise key={exerciseKey} containerRef={containerRef} settings={settings} mode={mode} pieceType={pieceType}
+        chainLength={chainLength} onLengthChange={setChainLength} />
     </section>
   );
 }

@@ -17,6 +17,20 @@ it("renders all stickers and maps an oriented scrambled corner to its visible co
   expect(getByRole("img").getAttribute("aria-label")).toContain("Marked sticker: blue.");
 });
 
+it("marks a cycle break by its ordered home colors and the next trace target by its occupant", () => {
+  const props = { slotMap: { URB: "BUR", RBU: "URB", BUR: "RBU" }, highlight: "URB", orientation: "yellow-green" };
+  const view = render(<TraceCube {...props} locationTarget />);
+  const cube = view.getByRole("img");
+  expect(cube.getAttribute("aria-label")).toContain("Marked home slot on yellow, then orange, then blue.");
+  expect(cube.getAttribute("data-location-target")).toBe("true");
+  view.rerender(<TraceCube {...props} />);
+  expect(cube.getAttribute("aria-label")).toContain("Marked sticker: blue.");
+  expect(cube.getAttribute("data-location-target")).toBe("false");
+  view.rerender(<TraceCube orientation="yellow-green" />);
+  expect(cube.getAttribute("aria-label")).toBe("Cube with yellow top and green front.");
+  expect(view.container.querySelector('[data-marked="true"]')).toBeNull();
+});
+
 it("automatically shows every side of the marked piece and refocuses after manual rotation", () => {
   const view = render(<TraceCube highlight="UF" orientation="white-green" />);
   const camera = () => {

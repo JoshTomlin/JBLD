@@ -55,7 +55,22 @@ const controls = [
   { label: "Rotate right", glyph: "→", key: "ArrowRight", yaw: 45, pitch: 0 },
 ];
 
-export default function TraceCube({ slotMap, highlight, orientation }) {
+function faceShades({ pitch, yaw }) {
+  // Keep the light above and to the viewer's left as the cube turns.
+  const rad = Math.PI / 180;
+  const cosY = Math.cos(yaw * rad), sinY = Math.sin(yaw * rad);
+  const cosP = Math.cos(pitch * rad), sinP = Math.sin(pitch * rad);
+  return Object.fromEntries(Object.entries(directions).map(([face, [x, y, z]]) => {
+    const depth = z * cosY - x * sinY;
+    const right = x * cosY + z * sinY;
+    const up = y * cosP + depth * sinP;
+    const front = depth * cosP - y * sinP;
+    const light = -0.45 * right + 0.68 * up + 0.58 * front;
+    return [face, (1 - light) * 0.15];
+  }));
+}
+
+export default function TraceCube({ slotMap, highlight, orientation, locationTarget = false }) {
   const [view, setView] = useState(() => viewFor(highlight));
   const [dragging, setDragging] = useState(false);
   const drag = useRef(null);
@@ -67,10 +82,13 @@ export default function TraceCube({ slotMap, highlight, orientation }) {
 
   const colors = faceColors(orientation);
   const occupant = (slot) => slotMap?.[slot] || slotMap?.[alternateCornerOrder(slot)] || slot;
-  const marked = highlight && occupant(highlight);
-  const description = marked
-    ? `Marked sticker: ${colors[marked[0]]}. Other colors on its piece: ${Array.from(marked.slice(1), (face) => colors[face]).join(" and ")}. Top center: ${colors.U}. Front center: ${colors.F}.`
-    : `Cube with ${colors.U} top and ${colors.F} front.`;
+  const marked = highlight && (locationTarget ? highlight : occupant(highlight));
+  const description = !marked
+    ? `Cube with ${colors.U} top and ${colors.F} front.`
+    : locationTarget
+      ? `Marked home slot on ${Array.from(marked, (face) => colors[face]).join(", then ")}. The cube has ${colors.U} on top and ${colors.F} in front.`
+      : `Marked sticker: ${colors[marked[0]]}. Other colors on its piece: ${Array.from(marked.slice(1), (face) => colors[face]).join(" and ")}. Top center: ${colors.U}. Front center: ${colors.F}.`;
+  const shades = faceShades(view);
   function rotate(yaw, pitch) {
     setView((previous) => ({
       yaw: previous.yaw + yaw,
@@ -94,7 +112,7 @@ export default function TraceCube({ slotMap, highlight, orientation }) {
         if (control) { event.preventDefault(); moveView(control); }
       }} onPointerDown={(event) => {
         if (event.button !== 0 || drag.current) return;
-        // Keep the answer field and its mobile keyboard active while inspecting the cube.
+        // Dragging the cube should preserve keyboard focus on the current control.
         event.preventDefault();
         drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
         event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -107,9 +125,10 @@ export default function TraceCube({ slotMap, highlight, orientation }) {
         rotate((event.clientX - x) * 0.7, (y - event.clientY) * 0.7);
       }} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
         <div className="trace_cube_body" role="img" aria-label={description}
-          data-dragging={dragging} style={{ transform: `rotateX(${view.pitch}deg) rotateY(${view.yaw}deg)` }}>
+          data-dragging={dragging} data-location-target={locationTarget} style={{ transform: `rotateX(${view.pitch}deg) rotateY(${view.yaw}deg)` }}>
           {Object.entries(grids).map(([face, grid]) => (
-            <div key={face} className={`trace_cube_face trace_cube_face_${face}`} aria-hidden="true">
+            <div key={face} className={`trace_cube_face trace_cube_face_${face}`} aria-hidden="true"
+              style={{ "--trace-shade": shades[face] }}>
               {grid.split(" ").map((slot) => (
                 <span key={slot} className="trace_cube_sticker" data-slot={slot} data-color={colors[occupant(slot)[0]]}
                   data-marked={slot === highlight || alternateCornerOrder(slot) === highlight} />
