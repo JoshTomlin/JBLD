@@ -186,13 +186,13 @@ async function readWorkbookFileAsArrayBuffer(file) {
   throw new Error("This browser cannot read the selected Excel file.");
 }
 
-export function extractAlgLibraryEntriesFromWorkbook(workbook) {
+export function extractAlgLibraryEntriesFromWorkbook(workbook, { restoreBackup = false } = {}) {
   const XLSX = getXlsxModule();
   const entries = [];
 
   workbook.SheetNames.forEach((sheetName) => {
     const sheet = workbook.Sheets[sheetName];
-    if (!sheet) {
+    if (!sheet || (restoreBackup && inferPieceType(sheetName) === "unknown")) {
       return;
     }
 
@@ -211,6 +211,9 @@ export function extractAlgLibraryEntriesFromWorkbook(workbook) {
     const categoryColumnIndex = headerOffset ? resolveOptionalColumnIndex(headerRow, HEADER_CATEGORY_FIELDS) : -1;
     const notesColumnIndex = headerOffset ? resolveOptionalColumnIndex(headerRow, HEADER_NOTES_FIELDS) : -1;
     const lastSeenColumnIndex = headerOffset ? resolveOptionalColumnIndex(headerRow, HEADER_LAST_SEEN_FIELDS) : -1;
+    if (restoreBackup && (!headerOffset || descriptionColumnIndex < 0 || algColumnIndex < 0 || memoColumnIndex < 0)) {
+      throw new Error(`The ${sheetName} sheet is missing JBLD workbook columns.`);
+    }
 
     rows.slice(headerOffset).forEach((row, index) => {
       const caseCode = normalizeCell(row[caseColumnIndex]);
@@ -223,6 +226,18 @@ export function extractAlgLibraryEntriesFromWorkbook(workbook) {
       const category = categoryColumnIndex >= 0 ? normalizeCell(row[categoryColumnIndex]) : "";
       const notes = notesColumnIndex >= 0 ? normalizeCell(row[notesColumnIndex]) : "";
       const lastSeenAt = lastSeenColumnIndex >= 0 ? row[lastSeenColumnIndex] : "";
+
+      // In an exported library each field is already the user's saved value.
+      // A blank algorithm or description is valid, including memo-only cases.
+      if (restoreBackup) {
+        if (!caseCode) throw new Error(`Missing case in ${sheetName}, row ${index + 2}.`);
+        entries.push({
+          piece_type: inferPieceType(sheetName), sheet_name: sheetName, row_index: index + 2,
+          case_code: caseCode, description: normalizeCell(row[descriptionColumnIndex]), alg,
+          memo_word: memoWord, category, notes, last_seen_at: normalizeDateCell(lastSeenAt),
+        });
+        return;
+      }
 
       if (!caseCode || !description) {
         return;
@@ -247,12 +262,12 @@ export function extractAlgLibraryEntriesFromWorkbook(workbook) {
   return entries;
 }
 
-export async function importAlgWorkbookFile(file) {
+export async function importAlgWorkbookFile(file, options) {
   const XLSX = getXlsxModule();
   const buffer = await readWorkbookFileAsArrayBuffer(file);
   const workbook = XLSX.read(buffer, {
     type: "array",
   });
 
-  return extractAlgLibraryEntriesFromWorkbook(workbook);
+  return extractAlgLibraryEntriesFromWorkbook(workbook, options);
 }

@@ -146,3 +146,92 @@ test("migrates fallback algorithm edits without overwriting later database edits
     await db.close();
   }
 });
+
+test("restores sessions, practice and library together, including legacy identifiers", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "jbld-restore-test-"));
+  let db = new PGlite(dir);
+  let storage = loadStorageModule(db);
+  const original = { id: "original", solves: [{ id: "before", date: 100, DNF: false }] };
+  const existingAlg = { id: "bundled-edge-ab", piece_type: "edge", case_code: "AB", memo_word: "Before", alternate_algs: ["R2"] };
+  const uploadedAlg = { id: "edge-ab", piece_type: "edge", case_code: "AB", memo_word: "My memo", alg: "R U2 R'" };
+  const practice = { id: "p", date: 120, practice_type: "edges", dnf_reason: "Wrong Edge Exec" };
+  const solves = Array.from({ length: 300 }, (_, index) => ({
+    date: 1000 + index, time_solve: 15, DNF: true, dnf_reason: "Forgot Memo",
+    comm_stats: [{ phase: "edge", target_a: "A", target_b: "B", alg: "R2" }],
+    move_timeline: [{ notation: "R2", time_offset: 0.42 }],
+  }));
+  const backup = {
+    sessions: [{ id: 4, name: "Imported", solves }], activeSessionId: "4",
+    algLibraryEntries: [uploadedAlg], practiceSolves: [practice],
+  };
+  try {
+    await storage.restoreBackupToDatabase({ sessions: [original], activeSessionId: "original", algLibraryEntries: [existingAlg] });
+    // Force a failure after solves and practice have already been written in the transaction.
+    await db.exec("ALTER TABLE alg_library_entries ADD CONSTRAINT reject_test_word CHECK (memo_word <> 'fail-restore')");
+    await assert.rejects(storage.restoreBackupToDatabase({
+      ...backup, algLibraryEntries: [{ ...uploadedAlg, memo_word: "fail-restore" }],
+    }));
+    assert.equal((await storage.loadDatasetFromDatabase()).sessions[0].id, "original");
+    assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), []);
+    assert.equal((await storage.getAlgLibraryEntries()).entries[0].memo_word, "Before");
+
+    await storage.restoreBackupToDatabase(backup);
+    await db.close();
+    db = new PGlite(dir);
+    storage = loadStorageModule(db);
+    const restored = await storage.loadDatasetFromDatabase();
+    assert.equal(restored.activeSessionId, "4");
+    assert.equal(restored.sessions[0].solves.length, solves.length);
+    assert.equal(new Set(restored.sessions[0].solves.map((solve) => solve.id)).size, solves.length);
+    assert.deepEqual(restored.sessions[0].solves[299].move_timeline, solves[299].move_timeline);
+    assert.equal((await storage.getLocalDatabaseSummary()).solveComms, solves.length);
+    assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), [practice]);
+    const [alg] = (await storage.getAlgLibraryEntries()).entries;
+    assert.equal(alg.id, existingAlg.id);
+    assert.equal(alg.memo_word, uploadedAlg.memo_word);
+    assert.equal(alg.alg, uploadedAlg.alg);
+    assert.deepEqual(alg.alternate_algs, ["R2"]);
+    await storage.importAlgLibraryEntries([{ ...uploadedAlg, alternate_algs: [] }], { strict: true });
+    assert.deepEqual((await storage.getAlgLibraryEntries()).entries[0].alternate_algs, []);
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("restore success waits for the post-commit filesystem flush", async () => {
+  const db = new PGlite();
+  const storage = loadStorageModule(db);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  try {
+    await storage.getLocalDatabaseSummary(); // Finish initial schema writes first.
+    let committed = false;
+    const transaction = db.transaction.bind(db);
+    db.transaction = async (write) => {
+      await transaction(write);
+      committed = true;
+    };
+    let enteredFlush;
+    const flushing = new Promise((resolve) => { enteredFlush = resolve; });
+    const sync = db.syncToFs.bind(db);
+    db.syncToFs = async () => {
+      if (committed) {
+        enteredFlush("flushing");
+        await gate;
+      }
+      return sync();
+    };
+    let reported = false;
+    const save = storage.restoreBackupToDatabase({
+      sessions: [{ id: "s", solves: [] }], activeSessionId: "s",
+    }).then(() => { reported = true; return "finished"; });
+    assert.equal(await Promise.race([save, flushing]), "flushing");
+    assert.equal(reported, false);
+    release();
+    assert.equal(await save, "finished");
+  } finally {
+    release();
+    await db.close();
+  }
+});

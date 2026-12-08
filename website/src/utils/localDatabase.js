@@ -227,8 +227,8 @@ function normalizeAlgLibraryEntry(entry = {}) {
     row_index:
       Number.isFinite(Number(entry.row_index ?? entry.rowIndex)) ? Number(entry.row_index ?? entry.rowIndex) : null,
     case_code: caseCode,
-    description: entry.description || entry.notation || "",
-    alg: entry.alg || entry.expandedAlg || "",
+    description: entry.description || entry.notation || entry.comm_notation || "",
+    alg: entry.alg || entry.expandedAlg || entry.expanded_alg || "",
     memo_word:
       entry.memo_word ||
       entry.memoWord ||
@@ -470,7 +470,7 @@ function buildSolveRow(solve, sessionId) {
   const specialCounts = summarizeSpecialCounts(commStats);
 
   return {
-    id: String((solve && solve.id) || `solve-${Date.now()}`),
+    id: String(solve.id),
     session_id: String(sessionId),
     recorded_at: toIsoDate(solve && solve.date),
     updated_at: toIsoDate((solve && solve.updatedAt) || (solve && solve.date)),
@@ -505,7 +505,7 @@ function buildSolveRow(solve, sessionId) {
 
 function buildCommRows(solve) {
   const commStats = Array.isArray(solve && solve.comm_stats) ? solve.comm_stats : [];
-  const solveId = String((solve && solve.id) || "");
+  const solveId = String(solve.id);
 
   return commStats.map((comm, index) => {
     const caseKey = buildCaseKey(comm);
@@ -810,155 +810,82 @@ export async function loadDatasetFromDatabase() {
   };
 }
 
+// PGlite 0.5.2 commits transaction() with its in-transaction flag still set,
+// skipping the IndexedDB sync that ordinary queries await. Finish that sync
+// before exposing success or removing the browser recovery copy.
+async function persistTransaction(db, write) {
+  await db.transaction(write);
+  await db.runExclusive(() => db.syncToFs());
+}
+
+// Each batch is one parameterized statement. PostgreSQL uses the table's own
+// column types when reading the JSON, including timestamps and text fields.
+async function insertRows(tx, table, columns, rows, onConflict = "") {
+  const fields = columns.join(", ");
+  for (let start = 0; start < rows.length; start += 128) {
+    await tx.query(
+      `INSERT INTO ${table} (${fields})
+       SELECT ${fields} FROM json_populate_recordset(NULL::${table}, $1::json)
+       ${onConflict}`,
+      [JSON.stringify(rows.slice(start, start + 128))]
+    );
+  }
+}
+
+async function writeDataset(tx, { sessions, activeSessionId }) {
+  const sessionRows = [];
+  const solveRows = [];
+  const commRows = [];
+  for (const [sessionIndex, session] of sessions.entries()) {
+    const sessionId = String(session.id ?? `session-restored-${sessionIndex}`);
+    sessionRows.push({
+      id: sessionId,
+      name: session.name || "Session",
+      puzzle_type: session.puzzleType || "3x3 BLD",
+      scramble_type: session.scrambleType || "3x3",
+      created_at: toIsoDate(session.createdAt),
+      updated_at: toIsoDate(session.updatedAt || session.createdAt),
+    });
+    for (const [index, solve] of (session.solves || []).entries()) {
+      const record = solve.id == null || solve.id === ""
+        ? { ...solve, id: `solve-restored-${sessionId}-${index}` }
+        : solve;
+      solveRows.push(buildSolveRow(record, sessionId));
+      for (const comm of buildCommRows(record)) commRows.push(comm);
+    }
+  }
+  await tx.exec(`
+    DELETE FROM solve_comms;
+    DELETE FROM solves;
+    DELETE FROM comm_cases;
+    DELETE FROM sessions;
+  `);
+
+  await insertRows(tx, "sessions", ["id", "name", "puzzle_type", "scramble_type", "created_at", "updated_at"], sessionRows);
+  await insertRows(tx, "solves", [
+    "id", "session_id", "recorded_at", "updated_at", "time_total", "time_memo", "time_exec", "fluidness",
+    "move_count", "alg_count", "tps", "success", "dnf", "scramble", "solve_alg", "txt_solve", "link",
+    "cube_orientation", "parse_error", "parse_version", "parity_count", "flip_count", "twist_count",
+    "comm_stats_json", "move_timeline_json", "result_json",
+  ], solveRows);
+  await insertRows(tx, "comm_cases", [
+    "id", "canonical_key", "piece_type", "buffer", "canonical_label", "special_type", "raw_example_json",
+  ], buildCaseRows(commRows));
+  await insertRows(tx, "solve_comms", [
+    "id", "solve_id", "comm_index", "case_id", "phase", "special_type", "buffer_target", "target_a", "target_b",
+    "alg_used_text", "alg_length", "recog_time", "exec_time", "move_start_index", "move_end_index",
+    "was_best_alg", "is_success", "raw_comm_json",
+  ], commRows);
+  await tx.query(
+    `INSERT INTO app_meta (key, value_json, updated_at) VALUES ($1, $2, timezone('utc', now()))
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = EXCLUDED.updated_at`,
+    ["active_session_id", JSON.stringify(activeSessionId ?? null)]
+  );
+}
+
 export async function persistDatasetToDatabase({ sessions, activeSessionId }) {
   const db = await getDatabase();
-  const normalizedSessions = Array.isArray(sessions) ? sessions : [];
-  const solveRows = normalizedSessions.flatMap((session) =>
-    (Array.isArray(session.solves) ? session.solves : []).map((solve) => buildSolveRow(solve, session.id))
-  );
-  const commRows = solveRows.flatMap((solveRow) => {
-    const session = normalizedSessions.find((entry) => entry.id === solveRow.session_id);
-    const solve = session && Array.isArray(session.solves)
-      ? session.solves.find((entry) => String(entry.id) === solveRow.id)
-      : null;
-    return buildCommRows(solve);
-  });
-  const caseRows = buildCaseRows(commRows);
-
-  await db.exec("BEGIN");
-
-  try {
-    await db.exec(`
-      DELETE FROM solve_comms;
-      DELETE FROM solves;
-      DELETE FROM comm_cases;
-      DELETE FROM sessions;
-    `);
-
-    for (const session of normalizedSessions) {
-      await db.query(
-        `INSERT INTO sessions (
-          id, name, puzzle_type, scramble_type, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6)`,
-        [
-          String(session.id),
-          session.name || "Session",
-          session.puzzleType || "3x3 BLD",
-          session.scrambleType || "3x3",
-          toIsoDate(session.createdAt),
-          toIsoDate(session.updatedAt || session.createdAt),
-        ]
-      );
-    }
-
-    for (const solve of solveRows) {
-      await db.query(
-        `INSERT INTO solves (
-          id, session_id, recorded_at, updated_at, time_total, time_memo, time_exec, fluidness,
-          move_count, alg_count, tps, success, dnf, scramble, solve_alg, txt_solve, link,
-          cube_orientation, parse_error, parse_version, parity_count, flip_count, twist_count,
-          comm_stats_json, move_timeline_json, result_json
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8,
-          $9, $10, $11, $12, $13, $14, $15, $16, $17,
-          $18, $19, $20, $21, $22, $23, $24, $25, $26
-        )`,
-        [
-          solve.id,
-          solve.session_id,
-          solve.recorded_at,
-          solve.updated_at,
-          solve.time_total,
-          solve.time_memo,
-          solve.time_exec,
-          solve.fluidness,
-          solve.move_count,
-          solve.alg_count,
-          solve.tps,
-          solve.success,
-          solve.dnf,
-          solve.scramble,
-          solve.solve_alg,
-          solve.txt_solve,
-          solve.link,
-          solve.cube_orientation,
-          solve.parse_error,
-          solve.parse_version,
-          solve.parity_count,
-          solve.flip_count,
-          solve.twist_count,
-          solve.comm_stats_json,
-          solve.move_timeline_json,
-          solve.result_json,
-        ]
-      );
-    }
-
-    for (const caseRow of caseRows) {
-      await db.query(
-        `INSERT INTO comm_cases (
-          id, canonical_key, piece_type, buffer, canonical_label, special_type, raw_example_json
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          caseRow.id,
-          caseRow.canonical_key,
-          caseRow.piece_type,
-          caseRow.buffer,
-          caseRow.canonical_label,
-          caseRow.special_type,
-          caseRow.raw_example_json,
-        ]
-      );
-    }
-
-    for (const comm of commRows) {
-      await db.query(
-        `INSERT INTO solve_comms (
-          id, solve_id, comm_index, case_id, phase, special_type, buffer_target, target_a, target_b,
-          alg_used_text, alg_length, recog_time, exec_time, move_start_index, move_end_index,
-          was_best_alg, is_success, raw_comm_json
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9,
-          $10, $11, $12, $13, $14, $15,
-          $16, $17, $18
-        )`,
-        [
-          comm.id,
-          comm.solve_id,
-          comm.comm_index,
-          comm.case_id,
-          comm.phase,
-          comm.special_type,
-          comm.buffer_target,
-          comm.target_a,
-          comm.target_b,
-          comm.alg_used_text,
-          comm.alg_length,
-          comm.recog_time,
-          comm.exec_time,
-          comm.move_start_index,
-          comm.move_end_index,
-          comm.was_best_alg,
-          comm.is_success,
-          comm.raw_comm_json,
-        ]
-      );
-    }
-
-    await db.query(
-      `INSERT INTO app_meta (key, value_json, updated_at)
-       VALUES ($1, $2, timezone('utc', now()))
-       ON CONFLICT (key) DO UPDATE
-       SET value_json = EXCLUDED.value_json,
-           updated_at = timezone('utc', now())`,
-      ["active_session_id", JSON.stringify(activeSessionId || null)]
-    );
-
-    await db.exec("COMMIT");
-  } catch (error) {
-    await db.exec("ROLLBACK");
-    throw error;
-  }
+  await persistTransaction(db, (tx) => writeDataset(tx, { sessions: Array.isArray(sessions) ? sessions : [], activeSessionId }));
 }
 
 export async function bootstrapLegacyStorageIntoDatabase({ sessions, activeSessionId }) {
@@ -1005,25 +932,23 @@ export async function loadPracticeSolvesFromDatabase() {
   return result.rows.map((row) => JSON.parse(row.record_json));
 }
 
+async function writePracticeSolves(tx, practiceSolves) {
+  await tx.exec("DELETE FROM practice_solves");
+  const rows = practiceSolves.map((solve, position) => {
+    const id = String(solve.id || `practice-${solve.date || 0}-${position}`);
+    return { id, position, record_json: JSON.stringify({ ...solve, id }) };
+  });
+  await insertRows(tx, "practice_solves", ["id", "position", "record_json"], rows);
+  await tx.query(
+    `INSERT INTO app_meta (key, value_json) VALUES ($1, $2)
+     ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json`,
+    ["practice_storage_migrated", "true"]
+  );
+}
+
 export async function persistPracticeSolvesToDatabase(practiceSolves) {
   const db = await getDatabase();
-  // Keep the full records, including reconstruction, move timings and practice type.
-  // A transaction also makes replacing history with an empty backup/reset atomic.
-  await db.transaction(async (tx) => {
-    await tx.exec("DELETE FROM practice_solves");
-    for (const [position, solve] of practiceSolves.entries()) {
-      const id = String(solve.id || `practice-${solve.date || 0}-${position}`);
-      await tx.query(
-        "INSERT INTO practice_solves (id, position, record_json) VALUES ($1, $2, $3)",
-        [id, position, JSON.stringify({ ...solve, id })]
-      );
-    }
-    await tx.query(
-      `INSERT INTO app_meta (key, value_json) VALUES ($1, $2)
-       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json`,
-      ["practice_storage_migrated", "true"]
-    );
-  });
+  await persistTransaction(db, (tx) => writePracticeSolves(tx, practiceSolves));
 }
 
 export async function bootstrapPracticeStorageIntoDatabase(legacySolves = [], recovery = null) {
@@ -1065,70 +990,70 @@ export async function getLocalDatabaseSummary() {
   };
 }
 
-export async function importAlgLibraryEntries(entries = []) {
+const libraryColumns = [
+  "id", "piece_type", "sheet_name", "row_index", "case_code", "comm_notation", "expanded_alg",
+  "description", "alg", "memo_word", "category", "notes", "alternate_algs", "last_seen_at",
+];
+
+async function writeAlgLibraryEntries(tx, normalizedEntries, sourceEntries) {
+  // Some workbook and older backup IDs differ from the bundled ID for the same case.
+  const { rows: existing } = await tx.query("SELECT id, piece_type, case_code, alternate_algs FROM alg_library_entries");
+  const byCase = new Map(existing.map((entry) => [buildAlgLibraryCaseKey(entry), entry]));
+  const casesWithAlternates = new Set(sourceEntries.filter((entry) =>
+    entry && (entry.alternate_algs !== undefined || entry.alternateAlgs !== undefined)
+  ).map(buildAlgLibraryCaseKey));
+  const rows = normalizedEntries.map((entry) => {
+    const key = buildAlgLibraryCaseKey(entry);
+    const current = byCase.get(key);
+    return {
+      ...entry,
+      id: current ? current.id : entry.id,
+      comm_notation: entry.description,
+      expanded_alg: entry.alg,
+      // Excel exports omit alternates. JSON backups can explicitly clear them.
+      alternate_algs: current && !casesWithAlternates.has(key)
+        ? current.alternate_algs
+        : serializeAlternateAlgs(entry.alternate_algs),
+    };
+  });
+  await insertRows(tx, "alg_library_entries", libraryColumns, rows, `ON CONFLICT (id) DO UPDATE SET
+    piece_type = EXCLUDED.piece_type,
+    sheet_name = EXCLUDED.sheet_name,
+    row_index = EXCLUDED.row_index,
+    case_code = EXCLUDED.case_code,
+    comm_notation = EXCLUDED.comm_notation,
+    expanded_alg = EXCLUDED.expanded_alg,
+    description = EXCLUDED.description,
+    alg = EXCLUDED.alg,
+    memo_word = EXCLUDED.memo_word,
+    category = EXCLUDED.category,
+    notes = EXCLUDED.notes,
+    alternate_algs = EXCLUDED.alternate_algs,
+    last_seen_at = GREATEST(alg_library_entries.last_seen_at, EXCLUDED.last_seen_at),
+    updated_at = timezone('utc', now())`);
+}
+
+// A failed restore must keep the original sessions, practice and algorithms together.
+export async function restoreBackupToDatabase({ sessions, activeSessionId, practiceSolves, algLibraryEntries }, onProgress = () => {}) {
+  const db = await getDatabase();
+  await persistTransaction(db, async (tx) => {
+    onProgress("Restoring solves…");
+    await writeDataset(tx, { sessions, activeSessionId });
+    if (practiceSolves !== undefined) await writePracticeSolves(tx, practiceSolves);
+    if (algLibraryEntries?.length) {
+      onProgress("Restoring algorithms…");
+      await writeAlgLibraryEntries(tx, mergeAlgLibraryEntries(algLibraryEntries), algLibraryEntries);
+    }
+  });
+}
+
+export async function importAlgLibraryEntries(entries = [], { strict = false } = {}) {
   const normalizedEntries = mergeAlgLibraryEntries(Array.isArray(entries) ? entries.filter(Boolean) : []);
   try {
     const db = await getDatabase();
-
-    await db.exec("BEGIN");
-    for (const entry of normalizedEntries) {
-      await db.query(
-        `INSERT INTO alg_library_entries (
-          id, piece_type, sheet_name, row_index, case_code, comm_notation, expanded_alg,
-          description, alg, memo_word, category, notes, alternate_algs, last_seen_at, updated_at
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11, $12, $13, $14, timezone('utc', now())
-        )
-        ON CONFLICT (id) DO UPDATE SET
-          piece_type = EXCLUDED.piece_type,
-          sheet_name = EXCLUDED.sheet_name,
-          row_index = EXCLUDED.row_index,
-          case_code = EXCLUDED.case_code,
-          comm_notation = EXCLUDED.comm_notation,
-          expanded_alg = EXCLUDED.expanded_alg,
-          description = EXCLUDED.description,
-          alg = EXCLUDED.alg,
-          memo_word = EXCLUDED.memo_word,
-          category = EXCLUDED.category,
-          notes = EXCLUDED.notes,
-          alternate_algs = CASE
-            WHEN EXCLUDED.alternate_algs <> '[]' THEN EXCLUDED.alternate_algs
-            ELSE alg_library_entries.alternate_algs
-          END,
-          last_seen_at = CASE
-            WHEN alg_library_entries.last_seen_at IS NULL
-              OR EXCLUDED.last_seen_at > alg_library_entries.last_seen_at THEN EXCLUDED.last_seen_at
-            ELSE alg_library_entries.last_seen_at
-          END,
-          updated_at = timezone('utc', now())`,
-        [
-          String(entry.id),
-          entry.piece_type || "unknown",
-          entry.sheet_name || null,
-          Number.isFinite(Number(entry.row_index)) ? Number(entry.row_index) : null,
-          entry.case_code || "",
-          entry.description || "",
-          entry.alg || "",
-          entry.description || "",
-          entry.alg || "",
-          entry.memo_word || null,
-          entry.category || null,
-          entry.notes || null,
-          serializeAlternateAlgs(entry.alternate_algs),
-          entry.last_seen_at || DEFAULT_ALG_LAST_SEEN_AT,
-        ]
-      );
-    }
-    await db.exec("COMMIT");
+    await persistTransaction(db, (tx) => writeAlgLibraryEntries(tx, normalizedEntries, entries));
   } catch (error) {
-    try {
-      const db = await getDatabase();
-      await db.exec("ROLLBACK");
-    } catch (_rollbackError) {
-      // Ignore rollback failures when the database itself is unavailable.
-    }
-
+    if (strict) throw error;
     const currentEntries = readFallbackAlgLibraryEntries();
     const entriesById = new Map(currentEntries.map((entry) => [entry.id, entry]));
     normalizedEntries.forEach((entry) => {
@@ -1163,9 +1088,7 @@ export async function bootstrapFallbackAlgLibrary() {
   if (await getLocalAppMetaValue(key, false)) return;
   const entries = readFallbackAlgLibraryEntries();
   if (entries.length) {
-    await importAlgLibraryEntries(entries);
-    const copied = await db.query("SELECT id FROM alg_library_entries WHERE id = ANY($1::text[])", [entries.map((entry) => entry.id)]);
-    if (copied.rows.length !== entries.length) throw new Error("The existing algorithm library could not be migrated.");
+    await importAlgLibraryEntries(entries, { strict: true });
   }
   await setLocalAppMetaValue(key, true);
 }
@@ -1174,71 +1097,29 @@ export async function replaceBundledAlgLibraryEntries(entries = []) {
   const normalizedEntries = mergeAlgLibraryEntries(Array.isArray(entries) ? entries.filter(Boolean) : []);
   try {
     const db = await getDatabase();
-    await db.exec("BEGIN");
-    const existingResult = await db.query(
-      `SELECT piece_type, case_code, last_seen_at, alternate_algs
-       FROM alg_library_entries
-       WHERE sheet_name LIKE $1`,
-      ["bundled-%"]
-    );
-    const existingLastSeenByCase = new Map(
-      (existingResult.rows || []).map((entry) => [
-        `${entry.piece_type}:${entry.case_code}`,
-        entry.last_seen_at || DEFAULT_ALG_LAST_SEEN_AT,
-      ])
-    );
-    const existingAlternateAlgsByCase = new Map(
-      (existingResult.rows || []).map((entry) => [
-        `${entry.piece_type}:${entry.case_code}`,
-        normalizeAlternateAlgs(entry.alternate_algs),
-      ])
-    );
-    await db.query(`DELETE FROM alg_library_entries WHERE sheet_name LIKE $1`, ["bundled-%"]);
-    for (const entry of normalizedEntries) {
-      const caseKey = `${entry.piece_type}:${entry.case_code}`;
-      const preservedLastSeenAt =
-        existingLastSeenByCase.get(caseKey) ||
-        entry.last_seen_at ||
-        DEFAULT_ALG_LAST_SEEN_AT;
-      const preservedAlternateAlgs = normalizeAlternateAlgs([
-        ...normalizeAlternateAlgs(entry.alternate_algs),
-        ...normalizeAlternateAlgs(existingAlternateAlgsByCase.get(caseKey)),
-      ]);
-      await db.query(
-        `INSERT INTO alg_library_entries (
-          id, piece_type, sheet_name, row_index, case_code, comm_notation, expanded_alg,
-          description, alg, memo_word, category, notes, alternate_algs, last_seen_at, updated_at
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, $10, $11, $12, $13, $14, timezone('utc', now())
-        )`,
-        [
-          String(entry.id),
-          entry.piece_type || "unknown",
-          entry.sheet_name || null,
-          Number.isFinite(Number(entry.row_index)) ? Number(entry.row_index) : null,
-          entry.case_code || "",
-          entry.description || "",
-          entry.alg || "",
-          entry.description || "",
-          entry.alg || "",
-          entry.memo_word || null,
-          entry.category || null,
-          entry.notes || null,
-          serializeAlternateAlgs(preservedAlternateAlgs),
-          preservedLastSeenAt,
-        ]
+    await persistTransaction(db, async (tx) => {
+      const existing = await tx.query(
+        "SELECT piece_type, case_code, alternate_algs, last_seen_at FROM alg_library_entries WHERE sheet_name LIKE $1",
+        ["bundled-%"]
       );
-    }
-    await db.exec("COMMIT");
+      const byCase = new Map(existing.rows.map((entry) => [buildAlgLibraryCaseKey(entry), entry]));
+      const rows = normalizedEntries.map((entry) => {
+        const previous = byCase.get(buildAlgLibraryCaseKey(entry));
+        return {
+          ...entry,
+          comm_notation: entry.description,
+          expanded_alg: entry.alg,
+          last_seen_at: previous?.last_seen_at || entry.last_seen_at,
+          alternate_algs: serializeAlternateAlgs([
+            ...entry.alternate_algs,
+            ...normalizeAlternateAlgs(previous?.alternate_algs),
+          ]),
+        };
+      });
+      await tx.query("DELETE FROM alg_library_entries WHERE sheet_name LIKE $1", ["bundled-%"]);
+      await insertRows(tx, "alg_library_entries", libraryColumns, rows, "ON CONFLICT (id) DO NOTHING");
+    });
   } catch (error) {
-    try {
-      const db = await getDatabase();
-      await db.exec("ROLLBACK");
-    } catch (_rollbackError) {
-      // Ignore rollback failures when the database itself is unavailable.
-    }
-
     const nonBundledEntries = readFallbackAlgLibraryEntries().filter(
       (entry) => !String(entry.sheet_name || "").startsWith("bundled-")
     );
@@ -1302,6 +1183,16 @@ export async function setLocalAppMetaValue(key, value) {
     meta[key] = value;
     writeFallbackAppMeta(meta);
   }
+}
+
+export async function getBackupAlgLibraryEntries() {
+  const db = await getDatabase();
+  const { rows } = await db.query(
+    `SELECT id, piece_type, sheet_name, row_index, case_code, description, alg,
+            memo_word, category, notes, alternate_algs, last_seen_at, updated_at
+     FROM alg_library_entries ORDER BY id`
+  );
+  return rows.map((row) => ({ ...row, alternate_algs: normalizeAlternateAlgs(row.alternate_algs) }));
 }
 
 export async function getAlgLibraryEntries(options = {}) {

@@ -31,6 +31,8 @@ jest.mock("./utils/localDatabase", () => ({
   bootstrapFallbackAlgLibrary: jest.fn(() => Promise.resolve()),
   bootstrapPracticeStorageIntoDatabase: jest.fn(),
   getAlgLibraryEntries: jest.fn(),
+  getBackupAlgLibraryEntries: jest.fn(),
+  restoreBackupToDatabase: jest.fn(() => Promise.resolve()),
   persistDatasetToDatabase: jest.fn(() => Promise.resolve()),
   persistPracticeSolvesToDatabase: jest.fn(() => Promise.resolve()),
 }));
@@ -78,6 +80,8 @@ import {
   bootstrapLegacyStorageIntoDatabase,
   bootstrapPracticeStorageIntoDatabase,
   getAlgLibraryEntries,
+  getBackupAlgLibraryEntries,
+  restoreBackupToDatabase,
   persistPracticeSolvesToDatabase,
 } from "./utils/localDatabase";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -1479,7 +1483,7 @@ describe("practice history, backups and statistics", () => {
     window.matchMedia = jest.fn().mockReturnValue({ matches: false });
     jest.clearAllMocks();
     persistPracticeSolvesToDatabase.mockReset().mockResolvedValue(undefined);
-    getAlgLibraryEntries.mockResolvedValue({ entries: [{ id: "alg-1", case_code: "AB" }], totalCount: 1 });
+    getBackupAlgLibraryEntries.mockResolvedValue([{ id: "alg-1", case_code: "AB" }]);
   });
 
   it("shows the first scramble while storage opens and preserves it after startup", async () => {
@@ -1594,7 +1598,7 @@ describe("practice history, backups and statistics", () => {
     const restored = createApp();
     await restored.importSolveBackup({ target: { files: [{ name: "backup.json", text: async () => text }] } });
     expect(restored.state.practiceSolves).toEqual(solves);
-    expect(persistPracticeSolvesToDatabase).toHaveBeenLastCalledWith(solves);
+    expect(restoreBackupToDatabase).toHaveBeenCalledWith(expect.objectContaining({ practiceSolves: solves }), expect.any(Function));
     expect(restored.state.connectionNotice).toMatch(/Backup restored/);
   });
 
@@ -1610,7 +1614,7 @@ describe("practice history, backups and statistics", () => {
     expect(app.state.practiceSolves).toEqual(solves);
     await restore({ ...oldBackup, version: 3, practiceSolves: [] });
     expect(app.state.practiceSolves).toEqual([]);
-    expect(persistPracticeSolvesToDatabase).toHaveBeenLastCalledWith([]);
+    expect(restoreBackupToDatabase).toHaveBeenLastCalledWith(expect.objectContaining({ practiceSolves: [] }), expect.any(Function));
   });
 
   it("rejects malformed practice history before altering existing data", async () => {
@@ -1624,6 +1628,28 @@ describe("practice history, backups and statistics", () => {
     expect(app.persistSessionStorage).not.toHaveBeenCalled();
     expect(app.state.practiceSolves).toEqual(solves);
     expect(app.state.connectionNotice).toMatch(/invalid practice history/);
+  });
+
+  it("keeps the native picker and retry feedback inside Backup", async () => {
+    const app = createApp();
+    app.state.showBackupMenu = true;
+    app.restoreBackupFile = jest.fn().mockRejectedValueOnce(new Error("Invalid backup.")).mockResolvedValueOnce("Backup restored.");
+    const importFile = jest.spyOn(app, "importSolveBackup");
+    const view = render(app.desktop_layout());
+    const dialog = within(view.getByRole("dialog", { name: "Backup" }));
+    const picker = dialog.getByLabelText("Restore backup");
+    expect(picker.type).toBe("file");
+    expect(picker.hasAttribute("accept")).toBe(false);
+    const file = new File(["{}"], "saved-backup", { type: "application/octet-stream" });
+    fireEvent.change(picker, { target: { files: [file] } });
+    await importFile.mock.results[0].value;
+    view.rerender(app.desktop_layout());
+    expect(dialog.getByRole("status").textContent).toBe("Invalid backup.");
+    fireEvent.change(picker, { target: { files: [file] } });
+    await importFile.mock.results[1].value;
+    view.rerender(app.desktop_layout());
+    expect(dialog.getByRole("status").textContent).toBe("Backup restored.");
+    expect(app.restoreBackupFile).toHaveBeenCalledTimes(2);
   });
 
   it("persists edits and deletions to the practice dataset", async () => {
@@ -1904,7 +1930,7 @@ describe("library filters in backups", () => {
     app.initialStatsFromLocalstorage = jest.fn();
     app.refreshAlgLibrarySummary = jest.fn(() => Promise.resolve());
     app.syncSessionsWithCloud = jest.fn(() => Promise.resolve());
-    getAlgLibraryEntries.mockResolvedValue({ entries: [], totalCount: 0 });
+    getBackupAlgLibraryEntries.mockResolvedValue([]);
     await app.exportSolveBackup();
     const blob = app.downloadBlobFile.mock.calls[0][0];
     const text = await new Promise((resolve) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsText(blob); });
@@ -1940,7 +1966,7 @@ describe("menu app updates", () => {
     app.downloadBlobFile = jest.fn();
     app.exportAlgLibrary = jest.fn().mockResolvedValue({});
     app.reloadUpdatedApp = jest.fn();
-    getAlgLibraryEntries.mockResolvedValue({ entries: [], totalCount: 0 });
+    getBackupAlgLibraryEntries.mockResolvedValue([]);
   });
 
   it("checks once across repeated taps and keeps the current release open without downloads", async () => {
@@ -1976,34 +2002,74 @@ describe("menu app updates", () => {
     expect(app.state.appUpdateMessage).toMatch(/up.to.date|latest/i);
   });
 
-  it("waits for pending writes, both pre-update backups, and activation before reloading", async () => {
-    const steps = [];
+  it("downloads one complete JSON backup before activating the release", async () => {
     let finishWrite;
     let finishActivation;
     app.localDatabaseWritePromise = new Promise((resolve) => { finishWrite = resolve; });
-    app.downloadBlobFile.mockImplementation(() => { steps.push("solve backup"); });
-    app.exportAlgLibrary.mockImplementation(async () => { steps.push("library backup"); });
+    const libraryEntry = { id: "edge-ab", alg: "R U R'", memo_word: "Test", alternate_algs: ["R U2 R'"] };
+    getBackupAlgLibraryEntries.mockResolvedValue([libraryEntry]);
+    const session = { id: "s", solves: [{ id: "solve", scramble: "R2", comm_stats: [{ phase: "edge" }] }] };
+    app.ensureSessionStorage = () => ({ sessions: [session], activeSessionId: session.id });
     const activation = new Promise((resolve) => { finishActivation = resolve; });
     let startedActivation;
     const activating = new Promise((resolve) => { startedActivation = resolve; });
     getAppUpdate.mockResolvedValue(() => {
-      steps.push("activate");
       startedActivation();
       return activation;
     });
-    app.reloadUpdatedApp.mockImplementation(() => { steps.push("reload"); });
 
     const updating = app.refreshAppWithoutClearingData();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(steps).toEqual([]);
+    expect(app.downloadBlobFile).not.toHaveBeenCalled();
+    expect(app.state.appUpdateMessage).toMatch(/reading solve history/i);
     finishWrite();
     await activating;
-    expect(steps).toEqual(["solve backup", "library backup", "activate"]);
-    expect(app.downloadBlobFile.mock.calls[0][1]).toMatch(/pre-update.*\.json$/);
-    expect(app.exportAlgLibrary).toHaveBeenCalledWith(expect.objectContaining({ fileLabel: "pre-update" }));
+    expect(app.downloadBlobFile).toHaveBeenCalledTimes(1);
+    const [blob, name] = app.downloadBlobFile.mock.calls[0];
+    expect(name).toMatch(/pre-update.*\.json$/);
+    const text = await new Promise((resolve) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsText(blob); });
+    const backup = JSON.parse(text);
+    expect(backup.sessions).toEqual([session]);
+    expect(backup.algLibrary.entries).toEqual([libraryEntry]);
+    expect(backup.algLibraryEntries).toBeUndefined();
+    expect(app.exportAlgLibrary).not.toHaveBeenCalled();
+    expect(app.reloadUpdatedApp).not.toHaveBeenCalled();
     finishActivation();
     await updating;
-    expect(steps).toEqual(["solve backup", "library backup", "activate", "reload"]);
+    expect(app.reloadUpdatedApp).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a blocked backup and lets the user retry without triggering a late download or reload", async () => {
+    const realTimeout = window.setTimeout;
+    const timeout = jest.spyOn(window, "setTimeout").mockImplementation((callback, delay) =>
+      realTimeout(callback, delay === 60000 ? 5 : delay));
+    try {
+      let unblock;
+      app.localPersistenceReady = new Promise((resolve) => { unblock = resolve; });
+      const activate = jest.fn();
+      getAppUpdate.mockResolvedValue(activate);
+      await app.refreshAppWithoutClearingData();
+      expect(app.state.appUpdateMessage).toMatch(/close other JBLD windows/i);
+      expect(app.state.appUpdateBusy).toBe(false);
+      unblock();
+      await Promise.resolve();
+      expect(app.downloadBlobFile).not.toHaveBeenCalled();
+      expect(activate).not.toHaveBeenCalled();
+      await app.refreshAppWithoutClearingData();
+      expect(app.reloadUpdatedApp).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("keeps the installed app open when the full library cannot be read", async () => {
+    const activate = jest.fn();
+    getAppUpdate.mockResolvedValue(activate);
+    getBackupAlgLibraryEntries.mockRejectedValueOnce(new Error("Algorithm database unavailable."));
+    await app.refreshAppWithoutClearingData();
+    expect(app.state.appUpdateMessage).toMatch(/algorithm database unavailable/i);
+    expect(app.downloadBlobFile).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
   });
 
   it("stays in the menu when installation fails", async () => {

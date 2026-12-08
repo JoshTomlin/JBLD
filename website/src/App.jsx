@@ -11,6 +11,7 @@ import Timer from "./component/Timer";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import { getAppUpdate } from "./serviceWorkerRegistration";
+import { createBackupBlob, waitForBackupStorage } from "./utils/backupExport";
 import "./menu.css";
 import { LIBRARY_PREFERENCES_KEY, normalizeLibraryPreferences, normalizeLibraryFilters, readLibraryPreferences, writeLibraryPreferences, sameLibraryFilters } from "./utils/libraryPreferences";
 import { applySolveResult, getSolveResult, parseDnfReason, formatDnfReason } from "./utils/solveResult";
@@ -18,6 +19,7 @@ import { Helmet } from "react-helmet";
 import { buildSolveAnalysis } from "./utils/bldParser";
 import { buildLocalCommAnalysis, normalizeForOrientation } from "./utils/localCommParser";
 import { buildLocalSolveResult } from "./utils/localSolveParser";
+import { readSolveBackup } from "./utils/solveBackup";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
 import {
   calculateMeanOfThree,
@@ -50,6 +52,7 @@ import {
   DEFAULT_ALG_LAST_SEEN_AT,
   getAlgLibraryEntries,
   getAlgLibraryEntriesForCases,
+  getBackupAlgLibraryEntries,
   getAlgLibrarySummary,
   importAlgLibraryEntries,
   getLocalAppMetaValue,
@@ -57,6 +60,7 @@ import {
   loadDatasetFromDatabase,
   markAlgLibraryEntriesSeen,
   persistDatasetToDatabase,
+  restoreBackupToDatabase,
   persistPracticeSolvesToDatabase,
   queryLocalDatabase,
   replaceBundledAlgLibraryEntries,
@@ -108,7 +112,6 @@ class App extends React.Component {
     this.GiikerCube = this.GiikerCube.bind(this);
     this.connectGanCubeDirect = this.connectGanCubeDirect.bind(this);
     this.newMovesNotation = this.newMovesNotation.bind(this);
-    this.backupImportInputRef = React.createRef();
     this.deferredInstallPrompt = null;
     this.localDatabaseWritePromise = Promise.resolve();
     this.sessionStorageCache = null;
@@ -137,6 +140,8 @@ class App extends React.Component {
       appUpdateMessage: "",
       showSettings: false,
       showBackupMenu: false,
+      backupBusy: false,
+      backupMessage: "",
       showLastSolveDetails: false,
       solveResultEditor: null,
       solveResultSaving: false,
@@ -394,171 +399,153 @@ class App extends React.Component {
     const anchor = document.createElement("a");
     anchor.href = objectUrl;
     anchor.download = fileName;
-    document.body.appendChild(anchor);
+    const dialog = document.activeElement?.closest("dialog[open]") || document.querySelector("dialog[open]");
+    (dialog || document.body).appendChild(anchor);
     anchor.click();
     anchor.remove();
-    window.URL.revokeObjectURL(objectUrl);
+    // Mobile download managers can claim the Blob after the click handler returns.
+    setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60000);
   };
 
   exportSolveBackup = async (options = {}) => {
-    const { closeMenu = true, showNotice = true, fileLabel = "" } = options;
-    await this.localPersistenceReady?.catch(() => null);
-    await this.localDatabaseWritePromise;
-    const { sessions, activeSessionId } = this.ensureSessionStorage();
-    const algLibraryResult = await getAlgLibraryEntries({
-      pieceType: "all",
-      search: "",
-      limit: 50000,
-    });
-    const algLibraryEntries = Array.isArray(algLibraryResult.entries)
-      ? algLibraryResult.entries
-      : [];
+    const { closeMenu = true, showNotice = true, fileLabel = "", onProgress = () => {} } = options;
+    onProgress("Reading solve history…");
+    await waitForBackupStorage(this.localPersistenceReady);
+    await waitForBackupStorage(this.localDatabaseWritePromise);
+    const { sessions, activeSessionId } = this.sessionStorageCache || this.ensureSessionStorage({ skipDatabaseMirror: true });
+    const practiceSolves = this.practiceSolvesCache;
+    onProgress("Reading algorithm library…");
+    const libraryEntries = await waitForBackupStorage(getBackupAlgLibraryEntries());
+    onProgress("Preparing backup file…");
     const exportedAt = new Date().toISOString();
-    const payload = {
+    const blob = await createBackupBlob({
       version: 3,
       exportedAt,
       appLastUpdated: APP_LAST_UPDATED_LABEL,
       activeSessionId,
       sessions,
-      practiceSolves: this.practiceSolvesCache,
+      practiceSolves,
       parseSettings: this.state.parse_settings || null,
       libraryPreferences: this.getLibraryPreferences(),
-      algLibrary: {
-        version: 1,
-        exportedAt,
-        totalCount: Number(algLibraryResult.totalCount) || algLibraryEntries.length,
-        entries: algLibraryEntries,
-      },
-      algLibraryEntries,
-    };
-
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json",
+      libraryEntries,
     });
-    const dateLabel = new Date().toISOString().slice(0, 10);
-    const normalizedFileLabel = fileLabel ? `-${fileLabel}` : "";
-    this.downloadBlobFile(blob, `jbld-backup${normalizedFileLabel}-${dateLabel}.json`);
+    const label = fileLabel ? `-${fileLabel}` : "";
+    this.downloadBlobFile(blob, `jbld-backup${label}-${exportedAt.slice(0, 10)}.json`);
 
+    const solveCount = this.countSessionSolves(sessions);
+    const algLibraryCount = libraryEntries.length;
     if (showNotice || closeMenu) {
       this.setState({
-        showMenu: closeMenu ? false : this.state.showMenu,
-        showBackupMenu: false,
-        connectionNotice: showNotice
-          ? `Backup exported with ${this.practiceSolvesCache.length} practice attempts and ${algLibraryEntries.length} Alg Library entries included. Keep the JSON file somewhere safe outside the browser.`
-          : this.state.connectionNotice,
+        ...(closeMenu && { showMenu: false, showBackupMenu: false }),
+        ...(showNotice && { connectionNotice: `Backup exported with ${solveCount} solves, ${practiceSolves.length} practice attempts and ${algLibraryCount} algorithms.` }),
       });
     }
-
-    return { algLibraryCount: algLibraryEntries.length };
+    return { solveCount, algLibraryCount, practiceSolveCount: practiceSolves.length };
   };
-  triggerSolveBackupImport = () => {
-    this.setState({ showMenu: false, showBackupMenu: false }, () => {
-      if (this.backupImportInputRef.current) {
-        this.backupImportInputRef.current.value = "";
-        this.backupImportInputRef.current.click();
-      }
+  runBackupOperation = async (message, operation) => {
+    if (this.backupOperationInProgress || this.appUpdateInProgress) return;
+    this.backupOperationInProgress = true;
+    this.setState({ backupBusy: true, backupMessage: message });
+    try {
+      message = await operation((backupMessage) => this.setState({ backupMessage }));
+    } catch (error) {
+      message = error?.message || "Backup could not finish. Try again.";
+    } finally {
+      this.backupOperationInProgress = false;
+      this.setState((state) => ({
+        backupBusy: false,
+        backupMessage: message,
+        ...(!state.showBackupMenu && { connectionNotice: message }),
+      }));
+    }
+  };
+
+  downloadLocalBackup = () => this.runBackupOperation("Preparing backup…", async (onProgress) => {
+    await this.exportSolveBackup({ closeMenu: false, showNotice: false, onProgress });
+    return "Backup exported.";
+  });
+
+  importSolveBackup = (event) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = "";
+    return this.runBackupOperation("Reading backup…", (onProgress) => {
+      const workbook = /\.xlsx$/i.test(file.name) || file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      return workbook ? this.restoreLibraryWorkbook(file, onProgress) : this.restoreBackupFile(file, onProgress);
     });
   };
-  importSolveBackup = async (event) => {
-    const file = event && event.target && event.target.files ? event.target.files[0] : null;
-    if (!file) {
-      return;
-    }
 
+  restoreLibraryWorkbook = async (file, onProgress) => {
+    const { importAlgWorkbookFile } = await import("./utils/algWorkbookImport");
+    const entries = await importAlgWorkbookFile(file, { restoreBackup: true });
+    if (!entries.length) throw new Error("This workbook has no JBLD algorithms to restore.");
+    onProgress("Restoring algorithm library…");
+    await waitForBackupStorage(this.localPersistenceReady);
+    await waitForBackupStorage(this.localDatabaseWritePromise);
+    await importAlgLibraryEntries(entries, { strict: true });
+    await this.refreshAlgLibrarySummary();
+    if (this.state.activeView === "alg-library") await this.refreshAlgLibraryEntries();
+    return `Library restored. ${entries.length} ${entries.length === 1 ? "entry" : "entries"}.`;
+  };
+  restoreBackupFile = async (file, onProgress = () => {}) => {
+    const backup = await readSolveBackup(file);
+    const { sessions, activeSessionId, practiceSolves, algLibraryEntries, parseSettings } = backup;
+    const preferences = backup.libraryPreferences === undefined ? null : normalizeLibraryPreferences(backup.libraryPreferences);
+
+    onProgress("Opening local database…");
+    await waitForBackupStorage(Promise.all([this.localPersistenceReady, this.localDatabaseWritePromise]));
+    // Ignore an earlier cloud fetch while restoring; it may contain the pre-restore history.
+    this.restoreGeneration = (this.restoreGeneration || 0) + 1;
+    this.restoringLocalBackup = true;
     try {
-      await this.localPersistenceReady?.catch(() => null);
-      const rawText = await file.text();
-      const backup = JSON.parse(rawText);
-      const sessions = Array.isArray(backup && backup.sessions) ? backup.sessions : null;
-      const activeSessionId = backup ? backup.activeSessionId || null : null;
-      const parseSettings = backup && backup.parseSettings && typeof backup.parseSettings === "object"
-        ? backup.parseSettings
-        : null;
-      const algLibraryEntries = Array.isArray(backup && backup.algLibrary && backup.algLibrary.entries)
-        ? backup.algLibrary.entries
-        : Array.isArray(backup && backup.algLibraryEntries)
-          ? backup.algLibraryEntries
-          : [];
-
-      if (!sessions || !sessions.length) {
-        throw new Error("Backup file does not contain any sessions.");
-      }
-
-      const hasPracticeSolves = Object.prototype.hasOwnProperty.call(backup, "practiceSolves");
-      if (hasPracticeSolves && (!Array.isArray(backup.practiceSolves) || backup.practiceSolves.some(
-        (solve) => !solve || typeof solve !== "object" || !["edges", "corners"].includes(solve.practice_type)
-      ))) {
-        throw new Error("Backup contains invalid practice history.");
-      }
-
-      if (parseSettings) {
-        localStorage.setItem("setting", JSON.stringify(parseSettings));
-      }
-
-      if (algLibraryEntries.length) {
-        await importAlgLibraryEntries(algLibraryEntries);
-      }
-
-      if (Object.prototype.hasOwnProperty.call(backup, "libraryPreferences")) {
-        const preferences = normalizeLibraryPreferences(backup.libraryPreferences);
-        if (!writeLibraryPreferences(preferences)) throw new Error("Library filters could not be saved on this device.");
-        this.setState({
-          algLibraryPieceType: preferences.lastUsed.pieceType,
-          algLibraryGroup: preferences.lastUsed.group,
-          algLibrarySearch: preferences.lastUsed.search,
-          algLibrarySavedFilters: preferences.saved,
-        });
-      }
-      this.persistSessionStorage(sessions, activeSessionId);
-      // Older backups have no practice field; leave the existing history intact.
-      if (hasPracticeSolves) {
-        const saved = await this.persistPracticeSolves(backup.practiceSolves, { replaceAll: true });
-        if (!saved) {
-          throw new Error("Practice history could not be saved to the database.");
-        }
-      }
-      await this.localDatabaseWritePromise;
-      this.setState(
-        {
-          parse_settings: parseSettings || this.state.parse_settings,
-          sessions,
-          activeSessionId: this.getActiveSessionFromList(sessions, activeSessionId)
-            ? this.getActiveSessionFromList(sessions, activeSessionId).id
-            : (sessions[0] && sessions[0].id) || null,
-          connectionNotice: `Backup restored from ${file.name}${algLibraryEntries.length ? ` with ${algLibraryEntries.length} Alg Library entries` : ""}.`,
-        },
-        () => {
-          this.initialStatsFromLocalstorage();
-          this.refreshAlgLibrarySummary().catch((error) => {
-            console.warn("Alg Library summary refresh after backup restore failed", error);
-          });
-          if (this.state.activeView === "alg-library") {
-            this.refreshAlgLibraryEntries({ pieceType: this.state.algLibraryPieceType }).catch((error) => {
-              console.warn("Alg Library refresh after backup restore failed", error);
-            });
-          }
-          this.syncSessionsWithCloud(this.state.activeSessionId).catch((error) => {
-            console.warn("Cloud sync after backup restore failed", error);
-          });
-        }
-      );
-    } catch (error) {
-      this.setState({
-        connectionNotice:
-          error && error.message
-            ? `Backup restore failed. ${error.message}`
-            : "Backup restore failed.",
-      });
+      const write = this.localDatabaseWritePromise.catch(() => null)
+        .then(() => restoreBackupToDatabase(backup, onProgress));
+      this.localDatabaseWritePromise = write.catch(() => null);
+      await write;
     } finally {
-      if (event && event.target) {
-        event.target.value = "";
-      }
+      this.restoringLocalBackup = false;
     }
+
+    // Only publish the new history to the UI and recovery caches after commit.
+    this.persistSessionStorage(sessions, activeSessionId, { skipDatabaseMirror: true });
+    if (practiceSolves !== undefined) {
+      this.practiceSolvesCache = practiceSolves;
+      this.practiceStorageHydrated = true;
+      this.cacheRecentPracticeSolves(practiceSolves);
+      this.safeRemoveLocalStorageItem("practiceSolvesPending");
+    }
+    const settingsSaved = !parseSettings || this.safeSetJsonStorage("setting", parseSettings);
+    const preferencesSaved = !preferences || writeLibraryPreferences(preferences);
+    this.setState({
+      sessions, activeSessionId,
+      ...(practiceSolves !== undefined ? { practiceSolves } : {}),
+      ...(parseSettings ? { parse_settings: parseSettings } : {}),
+      ...(preferences ? {
+        algLibraryPieceType: preferences.lastUsed.pieceType,
+        algLibraryGroup: preferences.lastUsed.group,
+        algLibrarySearch: preferences.lastUsed.search,
+        algLibrarySavedFilters: preferences.saved,
+      } : {}),
+    }, () => {
+      this.initialStatsFromLocalstorage();
+      this.refreshAlgLibrarySummary().catch((error) => console.warn("Algorithm summary refresh failed", error));
+      if (this.state.activeView === "alg-library") {
+        this.refreshAlgLibraryEntries().catch((error) => console.warn("Algorithm library refresh failed", error));
+      }
+      this.syncSessionsWithCloud(activeSessionId).catch((error) => console.warn("Cloud sync after restore failed", error));
+    });
+    const count = this.countSessionSolves(sessions);
+    const summary = [`${count} ${count === 1 ? "solve" : "solves"}`];
+    if (practiceSolves !== undefined) summary.push(`${practiceSolves.length} practice ${practiceSolves.length === 1 ? "attempt" : "attempts"}`);
+    if (algLibraryEntries.length) summary.push(`${algLibraryEntries.length} ${algLibraryEntries.length === 1 ? "algorithm" : "algorithms"}`);
+    const warning = !settingsSaved || !preferencesSaved ? " Some settings could not be saved on this device." : "";
+    return `Backup restored. ${summary.join(" · ")}.${warning}`;
   };
   reloadUpdatedApp = () => window.location.reload();
 
   refreshAppWithoutClearingData = async () => {
-    if (this.appUpdateInProgress) return;
+    if (this.appUpdateInProgress || this.backupOperationInProgress) return;
     this.appUpdateInProgress = true;
     this.setState({ appUpdateBusy: true, appUpdateMessage: "Checking for an update…" });
     try {
@@ -568,10 +555,11 @@ class App extends React.Component {
         return;
       }
 
-      this.setState({ appUpdateMessage: "Preparing solve and algorithm backups…" });
-      await this.exportSolveBackup({ closeMenu: false, showNotice: false, fileLabel: "pre-update" });
-      await this.exportAlgLibrary({ showNotice: false, fileLabel: "pre-update", throwOnError: true });
-      await this.localDatabaseWritePromise;
+      await this.exportSolveBackup({
+        closeMenu: false, showNotice: false, fileLabel: "pre-update",
+        onProgress: (appUpdateMessage) => this.setState({ appUpdateMessage }),
+      });
+      await waitForBackupStorage(this.localDatabaseWritePromise);
 
       this.setState({ appUpdateMessage: "Opening the updated app…" });
       await applyUpdate();
@@ -1760,7 +1748,7 @@ class App extends React.Component {
   };
 
   syncSessionsWithCloud = async (preferredActiveSessionId = null) => {
-    if (!this.hasCloudSync() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+    if (this.restoringLocalBackup || !this.hasCloudSync() || (typeof navigator !== "undefined" && !navigator.onLine)) {
       return;
     }
 
@@ -1769,8 +1757,10 @@ class App extends React.Component {
       return;
     }
 
-    const { sessions, activeSessionId } = this.ensureSessionStorage();
+    const generation = this.restoreGeneration;
     const cloudSessions = await fetchSupabaseDataset(userId);
+    if (generation !== this.restoreGeneration) return;
+    const { sessions, activeSessionId } = this.ensureSessionStorage();
     const mergedSessions = this.mergeSessions(sessions, cloudSessions);
     const nextActiveSessionId = preferredActiveSessionId || activeSessionId || (mergedSessions[0] && mergedSessions[0].id);
 
@@ -1842,6 +1832,7 @@ class App extends React.Component {
   };
 
   syncSessionsFromServer = async () => {
+    if (this.restoringLocalBackup) return;
     if (this.hasCloudSync()) {
       await this.syncSessionsWithCloud();
       return;
@@ -1855,10 +1846,12 @@ class App extends React.Component {
       return;
     }
 
+    const generation = this.restoreGeneration;
     try {
       const data = await this.apiRequest(`/api/sessions?user_id=${encodeURIComponent(userId)}`, {
         method: "GET",
       });
+      if (generation !== this.restoreGeneration) return;
       if (data && Array.isArray(data.sessions)) {
         this.applyServerSessions(data.sessions);
       }
@@ -9092,13 +9085,6 @@ class App extends React.Component {
         <div className="application">
           <Helmet id="background_page"></Helmet>
         </div>
-        <input
-          ref={this.backupImportInputRef}
-          type="file"
-          accept="application/json,.json"
-          style={{ display: "none" }}
-          onChange={this.importSolveBackup}
-        />
         <div className="app_shell">
           <div className={`app_frame ${this.isLiveTimerView() ? "app_frame_solve" : ""}`}>
             <header className="app_header">
@@ -9359,10 +9345,10 @@ class App extends React.Component {
               <button type="button" onClick={() => this.setState({ showMenu: false, showSettings: true })}>
                 Settings
               </button>
-              <button type="button" onClick={() => this.setState({ showMenu: false, showBackupMenu: true })}>
+              <button type="button" disabled={this.state.appUpdateBusy} onClick={() => this.setState({ showMenu: false, showBackupMenu: true })}>
                 Backup
               </button>
-              <button type="button" disabled={this.state.appUpdateBusy} onClick={this.refreshAppWithoutClearingData}>
+              <button type="button" disabled={this.state.appUpdateBusy || this.state.backupBusy} onClick={this.refreshAppWithoutClearingData}>
                 Update app
               </button>
               <div className="app_update_status" role="status">{this.state.appUpdateMessage}</div>
@@ -9372,12 +9358,17 @@ class App extends React.Component {
         ) : null}
 
         {this.state.showBackupMenu ? (
-          <Dialog title="Backup" className="preferences_sheet" onClose={() => this.setState({ showBackupMenu: false })}>
+          <Dialog title="Backup" className="preferences_sheet"
+            onClose={this.state.backupBusy ? undefined : () => this.setState({ showBackupMenu: false })}>
             <div className="backup_rows">
-              <button type="button" onClick={this.exportSolveBackup}>Export backup</button>
-              <button type="button" onClick={this.triggerSolveBackupImport}>Restore backup</button>
-              <button type="button" className="backup_reset" onClick={this.resetLocalAppData}>Reset local data</button>
+              <button type="button" disabled={this.state.backupBusy} onClick={this.downloadLocalBackup}>Export backup</button>
+              <label className="backup_file_picker">
+                Restore backup
+                <input type="file" disabled={this.state.backupBusy} onChange={this.importSolveBackup} />
+              </label>
+              <button type="button" className="backup_reset" disabled={this.state.backupBusy} onClick={this.resetLocalAppData}>Reset local data</button>
             </div>
+            <div className="backup_status" role="status">{this.state.backupMessage}</div>
           </Dialog>
         ) : null}
 

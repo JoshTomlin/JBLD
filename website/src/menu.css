@@ -63,6 +63,7 @@
 .drawer_destinations button,
 .drawer_utilities button,
 .backup_rows button,
+.backup_file_picker,
 .cube_reset_action {
   display: flex;
   align-items: center;
@@ -105,7 +106,7 @@
 }
 
 .drawer_utilities button,
-.backup_rows button {
+.backup_rows button, .backup_file_picker {
   font-size: 15px;
 }
 
@@ -224,13 +225,33 @@
   color: var(--text);
 }
 
-.backup_rows button {
+.backup_rows button, .backup_file_picker {
   min-height: 48px;
 }
 
-.backup_rows button + button {
+.backup_rows > * + * {
   border-top: 1px solid var(--line);
 }
+
+.backup_file_picker {
+  position: relative;
+  margin: 0;
+  cursor: pointer;
+}
+
+.backup_file_picker input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.backup_file_picker:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.backup_rows button:disabled, .backup_file_picker:has(input:disabled) { color: var(--text-faint); cursor: default; }
+.backup_status { color: var(--text-soft); font-size: 14px; overflow-wrap: anywhere; }
+.backup_status:not(:empty) { margin-top: 12px; }
 
 .backup_rows .backup_reset {
   color: var(--danger);
@@ -240,6 +261,7 @@
   .drawer_destinations button:hover,
   .drawer_utilities button:hover,
   .backup_rows button:hover,
+  .backup_file_picker:hover,
   .cube_reset_action:hover {
     color: var(--accent);
   }

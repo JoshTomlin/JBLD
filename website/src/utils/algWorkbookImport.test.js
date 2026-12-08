@@ -1,4 +1,17 @@
-const { extractAlgLibraryEntriesFromWorkbook } = require("./algWorkbookImport");
+const { extractAlgLibraryEntriesFromWorkbook, importAlgWorkbookFile } = require("./algWorkbookImport");
+const { exportAlgLibraryWorkbook } = require("./algWorkbookExport");
+
+it("restores edited workbook cells literally, including memo-only cases", async () => {
+  const { buffer } = exportAlgLibraryWorkbook([
+    { piece_type: "edge", case_code: "AB", description: "My notation", alg: "(R U)2", memo_word: "My memo", notes: "Test note" },
+    { piece_type: "corner", case_code: "CD", description: "", alg: "", memo_word: "Only a memo" },
+  ]);
+  const file = new File([buffer], "jbld-alg-library.xlsx");
+  expect(await importAlgWorkbookFile(file, { restoreBackup: true })).toEqual(expect.arrayContaining([
+    expect.objectContaining({ piece_type: "edge", case_code: "AB", alg: "(R U)2", memo_word: "My memo", notes: "Test note" }),
+    expect.objectContaining({ piece_type: "corner", case_code: "CD", alg: "", description: "", memo_word: "Only a memo" }),
+  ]));
+});
 
 describe("algWorkbookImport", () => {
   it("extracts corner and edge entries and expands comm notation", () => {
