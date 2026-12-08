@@ -231,7 +231,12 @@ class Timer extends React.Component {
         />
         <div className={`timer_status_wrap ${this.state.ready_state}`}>
           {canConnect ? (
-            <button type="button" className="timer_connect" onClick={this.props.onConnect}>Connect cube</button>
+            <>
+              <button type="button" className="timer_connect" onClick={this.props.onConnect}>Connect cube</button>
+              {this.props.onScanAllDevices && (
+                <button type="button" className="timer_connect" onClick={this.props.onScanAllDevices}>Scan all devices</button>
+              )}
+            </>
           ) : <div className="solve_status">
             {this.state.running
               ? "Tap to stop"

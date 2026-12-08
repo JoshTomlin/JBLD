@@ -214,6 +214,9 @@ class Setting extends React.Component {
             </button>
           </div>
           {this.props.connectionNotice && <p className="cube_connection_notice" role="status">{this.props.connectionNotice}</p>}
+          {this.props.onScanAllDevices && (
+            <button type="button" className="cube_connect_action" onClick={this.props.onScanAllDevices}>Scan all devices</button>
+          )}
           <button type="button" className="cube_reset_action" onClick={() => this.props.onResetCube()}>Reset cube</button>
         </section>
 

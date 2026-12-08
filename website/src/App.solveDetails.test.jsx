@@ -87,7 +87,7 @@ import {
   persistPracticeSolvesToDatabase,
 } from "./utils/localDatabase";
 import { renderToStaticMarkup } from "react-dom/server";
-import { fireEvent, render, within } from "@testing-library/react";
+import { fireEvent, render, waitFor, within } from "@testing-library/react";
 
 // jsdom implements the dialog element, but omits the native modal methods.
 beforeAll(() => {
@@ -190,6 +190,29 @@ describe("GAN cube connection", () => {
     expect(connectGanCube).toHaveBeenCalledTimes(2);
     expect(cube.sendCubeCommand).toHaveBeenCalledWith({ type: "REQUEST_FACELETS" });
     expect(app.state.solve_status).toBe("Ready for scrambling");
+  });
+
+  it.each(["solve", "practice", "settings"])("offers an unfiltered retry from %s after the picker closes empty", async (screen) => {
+    const inSettings = screen === "settings";
+    app.setState(inSettings ? { showSettings: true } : { activeView: screen });
+    const view = render(app.desktop_layout());
+    const controls = () => inSettings ? within(view.getByRole("dialog", { name: "Settings" })) : view;
+    const scanAll = { name: "Scan all devices" };
+    expect(controls().queryByRole("button", scanAll)).toBeNull();
+
+    connectGanCube.mockRejectedValueOnce(new DOMException("User cancelled the chooser.", "NotFoundError"));
+    fireEvent.click(controls().getByRole("button", { name: inSettings ? "Connect" : "Connect cube" }));
+    expect(connectGanCube).toHaveBeenCalledTimes(1);
+    expect(connectGanCube.mock.calls[0][1] || false).toBe(false);
+    await waitFor(() => expect(app.state.solve_status).toBe("Connect Cube"));
+    view.rerender(app.desktop_layout());
+
+    cube.sendCubeCommand.mockImplementationOnce(async () => cube.events$.next(solvedFacelets));
+    fireEvent.click(controls().getByRole("button", scanAll));
+    expect(connectGanCube).toHaveBeenLastCalledWith(expect.any(Function), true);
+    await waitFor(() => expect(app.state.solve_status).toBe("Ready for scrambling"));
+    view.rerender(app.desktop_layout());
+    expect(controls().queryByRole("button", scanAll)).toBeNull();
   });
 
   it("allows cancelling the manual address dialog and retrying with a hyphenated address", async () => {

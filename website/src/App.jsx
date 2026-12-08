@@ -262,6 +262,7 @@ class App extends React.Component {
       cube_moves_time: [],
       cube: null,
       cubeConnecting: false,
+      cubeScanAvailable: false,
       ganAddressDevice: null,
       connectionNotice: null,
       remoteParserAvailable: null,
@@ -2060,12 +2061,13 @@ class App extends React.Component {
     return data && data.session ? this.normalizeServerSession(data.session) : null;
   };
 
-  setSmartCubeConnection = ({ connected, cube = null, connectionNotice = null, resetMoves = connected }) => {
+  setSmartCubeConnection = ({ connected, cube = null, connectionNotice = null, resetMoves = connected, cubeScanAvailable = false }) => {
     this.updateParseSettings({ SMART_CUBE: connected });
     this.setState({
       cube,
       gan: connected,
       cubeConnecting: false,
+      cubeScanAvailable,
       ganAddressDevice: null,
       solve_status: connected ? "Ready for scrambling" : "Connect Cube",
       ...(resetMoves && { cube_moves: [], cube_moves_time: [], moves_to_show: "" }),
@@ -6328,16 +6330,16 @@ class App extends React.Component {
     this.setState({ ganAddressDevice: null });
   };
 
-  async connectGanCubeDirect() {
+  async connectGanCubeDirect(scanAllDevices = false) {
     if (this.ganSession || this.state.cube) return false;
     const session = {};
     this.ganSession = session;
-    this.setState({ cubeConnecting: true, solve_status: "Connecting...", connectionNotice: null });
+    this.setState({ cubeConnecting: true, cubeScanAvailable: false, solve_status: "Connecting...", connectionNotice: null });
     try {
       if (!navigator.bluetooth?.requestDevice) {
         throw new Error("This browser cannot connect to Bluetooth cubes. On Android, open JBLD in Chrome.");
       }
-      const cube = await connectGanCube((device, fallback) => this.provideGanMac(session, device, fallback));
+      const cube = await connectGanCube((device, fallback) => this.provideGanMac(session, device, fallback), scanAllDevices);
       session.cube = cube;
       if (this.ganSession !== session) {
         await cube.disconnect();
@@ -6371,10 +6373,11 @@ class App extends React.Component {
       }
       if (this.ganSession !== session) return false;
       this.ganSession = null;
-      const message = error.name === "NotFoundError" ? "No cube selected. Wake the cube and try Connect again."
+      const noSelection = error.name === "NotFoundError" && !session.device && !session.cube;
+      const message = noSelection ? "No cube selected."
         : error.name === "NetworkError" ? "Couldn’t connect. Disconnect the cube from other apps, then try again."
         : error.message || "Couldn’t connect to the cube.";
-      this.setSmartCubeConnection({ connected: false, connectionNotice: message });
+      this.setSmartCubeConnection({ connected: false, connectionNotice: message, cubeScanAvailable: noSelection || scanAllDevices });
       return false;
     }
   }
@@ -7345,6 +7348,8 @@ class App extends React.Component {
   };
   desktop_layout = () => {
     const { solveResultEditor, solveResultSaving } = this.state;
+    const connectCube = () => this.connectGanCubeDirect();
+    const scanAllDevices = this.state.cubeScanAvailable ? () => this.connectGanCubeDirect(true) : undefined;
     const accuracyText = this.state.averages.success || "--";
     const ao5Text = this.formatSummaryValue(this.state.averages.ao5);
     const sessions = [...this.state.sessions].sort(
@@ -8989,7 +8994,8 @@ class App extends React.Component {
               <Timer
                 scramble={this.getActiveScramble()}
                 solve_status={this.state.solve_status}
-                onConnect={this.connectGanCubeDirect}
+                onConnect={connectCube}
+                onScanAllDevices={scanAllDevices}
                 displayTimeMs={timerDisplayMs}
                 onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
                 onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
@@ -9031,7 +9037,8 @@ class App extends React.Component {
             <Timer
               scramble={this.getActiveScramble()}
               solve_status={this.state.solve_status}
-                onConnect={this.connectGanCubeDirect}
+              onConnect={connectCube}
+              onScanAllDevices={scanAllDevices}
               displayTimeMs={timerDisplayMs}
               onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
               onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
@@ -9371,7 +9378,8 @@ class App extends React.Component {
               cubeConnecting={this.state.cubeConnecting}
               cubeName={this.state.cube && this.state.cube.deviceName}
               connectionNotice={this.state.connectionNotice}
-              onManageCube={this.connectGanCubeDirect}
+              onManageCube={connectCube}
+              onScanAllDevices={scanAllDevices}
               onDisconnectCube={this.handle_disconnect_cube}
               onResetCube={this.handle_reset_cube}
             />
