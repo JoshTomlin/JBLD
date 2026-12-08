@@ -73,6 +73,8 @@ jest.mock("cubing/notation", () => ({
 }));
 
 import App from "./App";
+import { connectGanCube } from "gan-web-bluetooth";
+import { Subject } from "rxjs";
 import { getAppUpdate } from "./serviceWorkerRegistration";
 import { normalizeForOrientation } from "./utils/localCommParser";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
@@ -95,6 +97,143 @@ beforeAll(() => {
 afterAll(() => {
   delete HTMLDialogElement.prototype.showModal;
   delete HTMLDialogElement.prototype.close;
+});
+
+describe("GAN cube connection", () => {
+  const solvedFacelets = {
+    type: "FACELETS", serial: 0,
+    facelets: "UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB",
+  };
+  let app;
+  let cube;
+  let bluetooth;
+
+  beforeEach(() => {
+    localStorage.clear();
+    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
+    bluetooth = Object.getOwnPropertyDescriptor(navigator, "bluetooth");
+    Object.defineProperty(navigator, "bluetooth", { configurable: true, value: { requestDevice: jest.fn() } });
+    app = new App();
+    app.setState = (patch, callback) => {
+      app.state = { ...app.state, ...(typeof patch === "function" ? patch(app.state) : patch) };
+      if (callback) callback();
+    };
+    cube = {
+      device: { id: "cube-1", name: "GAN-test" }, deviceName: "GAN-test", deviceMAC: "AA:BB:CC:DD:EE:FF",
+      events$: new Subject(), sendCubeCommand: jest.fn().mockResolvedValue(undefined),
+      disconnect: jest.fn().mockResolvedValue(undefined),
+    };
+    connectGanCube.mockReset().mockResolvedValue(cube);
+  });
+
+  afterEach(() => {
+    if (bluetooth) Object.defineProperty(navigator, "bluetooth", bluetooth);
+    else delete navigator.bluetooth;
+    jest.useRealTimers();
+  });
+
+  it("waits for the cube state, then records the very first turn", async () => {
+    const requestSent = new Promise((resolve) => {
+      cube.sendCubeCommand.mockImplementationOnce(async () => resolve());
+    });
+    const connecting = app.connectGanCubeDirect();
+    app.connectGanCubeDirect();
+    await requestSent;
+    expect(cube.sendCubeCommand).toHaveBeenCalledWith({ type: "REQUEST_FACELETS" });
+    expect(connectGanCube).toHaveBeenCalledTimes(1);
+    expect(app.state.solve_status).toBe("Connecting...");
+    expect(app.state.gan).toBeFalsy();
+    cube.events$.next(solvedFacelets);
+    await connecting;
+    expect(app.state.solve_status).toBe("Ready for scrambling");
+    expect(app.state.gan).toBe(true);
+    cube.events$.next({ type: "MOVE", move: "R" });
+    expect(app.state.cube_moves).toEqual(["R"]);
+    expect(app.state.solve_status).toBe("Scrambling");
+    cube.events$.next({ type: "DISCONNECT" });
+    expect(app.state.gan).toBeFalsy();
+    expect(app.state.solve_status).toBe("Connect Cube");
+  });
+
+  it("discards an unresponsive cube's cached address and permits a fresh connection", async () => {
+    jest.useFakeTimers();
+    const key = app.getGanMacStorageKey(cube.device);
+    localStorage.setItem(key, cube.deviceMAC);
+    connectGanCube.mockImplementationOnce(async (getMac) => {
+      expect(await getMac(cube.device, false)).toBe(cube.deviceMAC);
+      return cube;
+    });
+    let requested;
+    const requestSent = new Promise((resolve) => { requested = resolve; });
+    cube.sendCubeCommand.mockImplementationOnce(async () => requested());
+    const connecting = app.connectGanCubeDirect();
+    await requestSent;
+    jest.advanceTimersByTime(60000);
+    await connecting;
+    expect(cube.disconnect).toHaveBeenCalled();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(app.state.solve_status).toBe("Connect Cube");
+    expect(app.state.connectionNotice).toBeTruthy();
+    cube.sendCubeCommand.mockImplementationOnce(async () => cube.events$.next(solvedFacelets));
+    await app.connectGanCubeDirect();
+    expect(app.state.gan).toBe(true);
+    expect(app.getCachedGanMac(cube.device)).toBe(cube.deviceMAC);
+  });
+
+  it("reopens the chooser after cancellation and accepts an immediate state response", async () => {
+    connectGanCube.mockRejectedValueOnce(new DOMException("User cancelled the chooser.", "NotFoundError"));
+    await app.connectGanCubeDirect();
+    expect(app.state.solve_status).toBe("Connect Cube");
+    expect(app.state.cube).toBeFalsy();
+    cube.sendCubeCommand.mockImplementationOnce(async () => cube.events$.next(solvedFacelets));
+    await app.connectGanCubeDirect();
+    expect(connectGanCube).toHaveBeenCalledTimes(2);
+    expect(cube.sendCubeCommand).toHaveBeenCalledWith({ type: "REQUEST_FACELETS" });
+    expect(app.state.solve_status).toBe("Ready for scrambling");
+  });
+
+  it("allows cancelling the manual address dialog and retrying with a hyphenated address", async () => {
+    connectGanCube.mockImplementation(async (getMac) => {
+      const mac = await getMac(cube.device, true);
+      if (!mac) throw new DOMException("Address entry cancelled", "AbortError");
+      cube.deviceMAC = mac;
+      return cube;
+    });
+    const cancelled = app.connectGanCubeDirect();
+    const view = render(app.desktop_layout());
+    const addressDialog = () => within(view.getByRole("dialog", { name: "Cube Bluetooth address" }));
+    fireEvent.click(addressDialog().getByRole("button", { name: /close/i }));
+    await cancelled;
+    expect(app.state.solve_status).toBe("Connect Cube");
+    expect(app.getCachedGanMac(cube.device)).toBeNull();
+
+    cube.sendCubeCommand.mockImplementationOnce(async () => cube.events$.next(solvedFacelets));
+    const connecting = app.connectGanCubeDirect();
+    view.rerender(app.desktop_layout());
+    fireEvent.change(addressDialog().getByLabelText("Bluetooth address"), { target: { value: "de-ad-be-ef-10-12" } });
+    view.rerender(app.desktop_layout());
+    fireEvent.click(addressDialog().getByRole("button", { name: "Connect", exact: true }));
+    await connecting;
+    expect(app.getCachedGanMac(cube.device)).toBe("DE:AD:BE:EF:10:12");
+    expect(app.state.gan).toBe(true);
+  });
+
+  it("can pair and record a move even when settings cannot be saved", async () => {
+    const write = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+    });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      cube.sendCubeCommand.mockImplementationOnce(async () => cube.events$.next(solvedFacelets));
+      await app.connectGanCubeDirect();
+      expect(app.state.solve_status).toBe("Ready for scrambling");
+      cube.events$.next({ type: "MOVE", move: "F" });
+      expect(app.state.cube_moves).toEqual(["F"]);
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("solve details view data", () => {

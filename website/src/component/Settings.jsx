@@ -206,9 +206,10 @@ class Setting extends React.Component {
           <div className="cube_connection_row">
             <div className="cube_connection_name">
               <strong>{this.props.cubeName || "GAN smart cube"}</strong>
-              <span>{connected ? "Connected" : "Disconnected"}</span>
+              <span role="status">{connected ? "Connected" : this.props.cubeConnecting ? "Connecting…" : "Disconnected"}</span>
             </div>
-            <button type="button" className="cube_connect_action" onClick={connected ? this.props.onDisconnectCube : this.props.onManageCube}>
+            <button type="button" className="cube_connect_action" disabled={this.props.cubeConnecting}
+              onClick={connected ? this.props.onDisconnectCube : this.props.onManageCube}>
               {connected ? "Disconnect" : "Connect"}
             </button>
           </div>

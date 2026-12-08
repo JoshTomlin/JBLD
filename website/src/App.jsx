@@ -5,6 +5,7 @@ import { countMoves } from "cubing/notation";
 import { KPuzzle } from "cubing/kpuzzle";
 import { experimentalCube3x3x3KPuzzle } from "cubing/puzzles";
 import { connectGanCube } from "gan-web-bluetooth";
+import { subscribeGanCube } from "./utils/ganConnection";
 import Setting from "./component/Settings";
 import "bootstrap/dist/css/bootstrap.css";
 import Timer from "./component/Timer";
@@ -260,6 +261,8 @@ class App extends React.Component {
       cube_moves: [],
       cube_moves_time: [],
       cube: null,
+      cubeConnecting: false,
+      ganAddressDevice: null,
       connectionNotice: null,
       remoteParserAvailable: null,
       installPromptAvailable: false,
@@ -339,6 +342,11 @@ class App extends React.Component {
       });
   };
   componentWillUnmount = () => {
+    const session = this.ganSession;
+    this.ganSession = null;
+    session?.answerAddress?.(null);
+    session?.stream?.unsubscribe();
+    session?.cube?.disconnect().catch(() => {});
     window.removeEventListener("online", this.handleNetworkChange);
     window.removeEventListener("offline", this.handleNetworkChange);
     window.removeEventListener("beforeinstallprompt", this.handleBeforeInstallPrompt);
@@ -1666,7 +1674,7 @@ class App extends React.Component {
         ...prevState.parse_settings,
         ...updates,
       };
-      localStorage.setItem("setting", JSON.stringify(parse_settings));
+      this.safeSetJsonStorage("setting", parse_settings);
       return { parse_settings };
     });
   };
@@ -2052,11 +2060,15 @@ class App extends React.Component {
     return data && data.session ? this.normalizeServerSession(data.session) : null;
   };
 
-  setSmartCubeConnection = ({ connected, cube = null, gan = connected, connectionNotice = null }) => {
+  setSmartCubeConnection = ({ connected, cube = null, connectionNotice = null, resetMoves = connected }) => {
     this.updateParseSettings({ SMART_CUBE: connected });
     this.setState({
       cube,
-      gan,
+      gan: connected,
+      cubeConnecting: false,
+      ganAddressDevice: null,
+      solve_status: connected ? "Ready for scrambling" : "Connect Cube",
+      ...(resetMoves && { cube_moves: [], cube_moves_time: [], moves_to_show: "" }),
       connectionNotice,
     });
   };
@@ -6064,22 +6076,19 @@ class App extends React.Component {
   };
 
   handle_disconnect_cube = async () => {
-    const { cube } = this.state;
+    const session = this.ganSession;
+    const cube = session?.cube || this.state.cube;
+    session?.stream?.unsubscribe();
 
     try {
-      if (cube && typeof cube.disconnect === "function") {
-        await cube.disconnect();
-      }
+      await cube?.disconnect?.();
     } catch (error) {
       console.warn("Failed to disconnect cube cleanly", error);
     } finally {
-      this.setSmartCubeConnection({
-        connected: false,
-        cube: null,
-        gan: false,
-        connectionNotice: "Cube disconnected.",
-      });
-      this.handle_reset_cube("Cube state reset to solved.");
+      if (this.ganSession === session) {
+        this.ganSession = null;
+        this.setSmartCubeConnection({ connected: false, resetMoves: true, connectionNotice: "Cube disconnected." });
+      }
     }
   };
 
@@ -6255,29 +6264,15 @@ class App extends React.Component {
   };
 
   newMovesNotation(move) {
-    const cube_moves_new = [...this.state.cube_moves];
-    const cube_moves_time_new = [...this.state.cube_moves_time];
-
-    if (cube_moves_new.length === 0) {
-      this.handle_solve_status("Scrambling");
-    }
-    if (this.state.solve_status == "Memo") {
-      this.handle_solve_status("Solving");
-    }
-
-    if (move && move.endsWith("2")) {
-      const base = move.slice(0, -1);
-      cube_moves_new.push(base);
-      cube_moves_time_new.push(Date.now());
-      cube_moves_new.push(base);
-      cube_moves_time_new.push(Date.now());
-    } else {
-      cube_moves_new.push(move);
-      cube_moves_time_new.push(Date.now());
-    }
-
-    this.setState({ cube_moves: cube_moves_new, cube_moves_time: cube_moves_time_new });
-    this.handle_moves_to_show(cube_moves_new);
+    const halfTurn = move.endsWith("2");
+    const turns = halfTurn ? [move.slice(0, -1), move.slice(0, -1)] : [move];
+    const timestamp = Date.now();
+    this.setState((state) => ({
+      cube_moves: [...state.cube_moves, ...turns],
+      cube_moves_time: [...state.cube_moves_time, ...turns.map(() => timestamp)],
+      solve_status: state.solve_status === "Memo" ? "Solving"
+        : state.solve_status === "Ready for scrambling" ? "Scrambling" : state.solve_status,
+    }), () => this.handle_moves_to_show(this.state.cube_moves));
   }
 
   getGanMacStorageKey = (device) => {
@@ -6307,86 +6302,79 @@ class App extends React.Component {
     }
   };
 
-  provideGanMac = async (device, isForced) => {
-    const cachedMac = this.getCachedGanMac(device);
+  normalizeGanMac = (value) => {
+    const address = (value || "").trim().toUpperCase();
+    return /^(?:[0-9A-F]{2}[:\s-]?){5}[0-9A-F]{2}$/.test(address)
+      ? address.match(/[0-9A-F]{2}/g).join(":") : null;
+  };
 
-    if (cachedMac) {
-      console.log("[gan-web-bluetooth] using cached MAC:", cachedMac);
-      return cachedMac;
-    }
+  provideGanMac = (session, device, isFallback) => {
+    if (this.ganSession !== session) throw new Error("Connection cancelled.");
+    session.device = device;
+    if (!isFallback) return this.normalizeGanMac(this.getCachedGanMac(device));
 
-    if (!isForced) {
-      console.log("[gan-web-bluetooth] no cached MAC available before advertisement lookup");
-      return null;
-    }
+    return new Promise((resolve, reject) => {
+      session.answerAddress = (address) => {
+        session.answerAddress = null;
+        if (address) resolve(address);
+        else reject(new DOMException("Connection cancelled.", "AbortError"));
+      };
+      this.setState({ ganAddressDevice: device.name || "GAN cube" });
+    });
+  };
 
-    console.warn("[gan-web-bluetooth] advertisement MAC lookup failed; requesting manual MAC");
-    const input = window.prompt(
-      `Enter the MAC address for ${device && device.name ? device.name : "your GAN cube"}.\nExample: CD:20:4C:9A:4E:42`
-    );
-
-    if (!input) {
-      return null;
-    }
-
-    const normalizedMac = input.trim().toUpperCase();
-    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(normalizedMac)) {
-      console.warn("[gan-web-bluetooth] invalid manual MAC format:", normalizedMac);
-      return null;
-    }
-
-    this.setCachedGanMac(device, normalizedMac);
-    return normalizedMac;
+  answerGanMac = (address) => {
+    this.ganSession?.answerAddress?.(address);
+    this.setState({ ganAddressDevice: null });
   };
 
   async connectGanCubeDirect() {
+    if (this.ganSession || this.state.cube) return false;
+    const session = {};
+    this.ganSession = session;
+    this.setState({ cubeConnecting: true, solve_status: "Connecting...", connectionNotice: null });
     try {
-      this.setState({ connectionNotice: null });
-      this.handle_solve_status("Connecting...");
-      console.log("Requesting cube...");
-      if (!navigator.bluetooth) {
-        throw new Error("Web Bluetooth is not available in this browser.");
+      if (!navigator.bluetooth?.requestDevice) {
+        throw new Error("This browser cannot connect to Bluetooth cubes. On Android, open JBLD in Chrome.");
       }
-      const cube = await connectGanCube(this.provideGanMac);
-      console.log(`Connected: ${cube.deviceName}`);
-      this.setCachedGanMac(cube.device, cube.deviceMAC);
-      this.setSmartCubeConnection({ connected: true, cube, gan: true, connectionNotice: null });
-      this.handle_solve_status("Connected");
-      window.setTimeout(() => this.handle_solve_status("Ready for scrambling"), 800);
-
-      cube.events$.subscribe((event) => {
-        if (event.type === "MOVE") {
-          console.log("Move: " + event.move);
+      const cube = await connectGanCube((device, fallback) => this.provideGanMac(session, device, fallback));
+      session.cube = cube;
+      if (this.ganSession !== session) {
+        await cube.disconnect();
+        return false;
+      }
+      session.stream = subscribeGanCube(cube, (event) => {
+        if (this.ganSession !== session) return;
+        if (event.type === "FACELETS") {
+          this.setCachedGanMac(session.device || cube.device, cube.deviceMAC);
+          this.setSmartCubeConnection({ connected: true, cube });
+        } else if (event.type === "MOVE") {
           this.newMovesNotation(event.move);
-          return;
-        }
-
-        if (event.type === "DISCONNECT") {
-          console.log("Cube disconnected");
-          this.setSmartCubeConnection({
-            connected: false,
-            cube: null,
-            gan: false,
-            connectionNotice: "Cube disconnected. Reconnect to resume smart-cube tracking.",
-          });
-          this.handle_solve_status("Connect Cube");
+        } else if (event.type === "DISCONNECT") {
+          this.ganSession = null;
+          this.setSmartCubeConnection({ connected: false, connectionNotice: "Cube disconnected." });
         }
       });
-
-      return true;
-    } catch (err) {
-      console.warn("[gan-web-bluetooth] connect failed:", err);
-      if (err && err.stack) {
-        console.warn("[gan-web-bluetooth] connect failed stack:", err.stack);
+      await session.stream.ready;
+      return this.ganSession === session;
+    } catch (error) {
+      if (this.ganSession !== session) return false;
+      if (error.name === "GanStateTimeout") {
+        this.safeRemoveLocalStorageItem(this.getGanMacStorageKey(session.device || session.cube?.device));
       }
-      const msg = err && err.message ? err.message : String(err);
-      this.setSmartCubeConnection({
-        connected: false,
-        cube: null,
-        gan: false,
-        connectionNotice: `GAN direct connection failed: ${msg}`,
-      });
-      this.handle_solve_status("Connect Cube");
+      session.stream?.unsubscribe();
+      try {
+        if (session.cube) await session.cube.disconnect();
+        else if (session.device?.gatt?.connected) session.device.gatt.disconnect();
+      } catch (disconnectError) {
+        console.warn("Failed to close the cube connection", disconnectError);
+      }
+      if (this.ganSession !== session) return false;
+      this.ganSession = null;
+      const message = error.name === "NotFoundError" ? "No cube selected. Wake the cube and try Connect again."
+        : error.name === "NetworkError" ? "Couldn’t connect. Disconnect the cube from other apps, then try again."
+        : error.message || "Couldn’t connect to the cube.";
+      this.setSmartCubeConnection({ connected: false, connectionNotice: message });
       return false;
     }
   }
@@ -9380,6 +9368,7 @@ class App extends React.Component {
               export_setting={this.handle_export_setting}
               id={this.state.parse_settings["ID"]}
               cubeConnected={Boolean(this.state.cube || this.state.gan)}
+              cubeConnecting={this.state.cubeConnecting}
               cubeName={this.state.cube && this.state.cube.deviceName}
               connectionNotice={this.state.connectionNotice}
               onManageCube={this.connectGanCubeDirect}
@@ -9821,6 +9810,30 @@ class App extends React.Component {
             <div className="dialog_feedback" role="status">{this.state.solveScrambleCopied || ""}</div>
           </Dialog>
         ) : null}
+        {this.state.ganAddressDevice && (
+          <Dialog title="Cube Bluetooth address" onClose={() => this.answerGanMac(null)}>
+            <form onSubmit={(event) => {
+              event.preventDefault();
+              const input = event.currentTarget.elements.address;
+              const address = this.normalizeGanMac(input.value);
+              if (address) this.answerGanMac(address);
+              else {
+                input.setCustomValidity("Enter the 12 hexadecimal digits of the cube’s Bluetooth address.");
+                input.reportValidity();
+              }
+            }}>
+              <p className="dialog_description">{this.state.ganAddressDevice}</p>
+              <label className="dialog_field">Bluetooth address
+                <input name="address" autoFocus required autoComplete="off" spellCheck={false}
+                  placeholder="AA:BB:CC:DD:EE:FF" onChange={(event) => event.target.setCustomValidity("")} />
+              </label>
+              <div className="dialog_actions">
+                <button type="button" onClick={() => this.answerGanMac(null)}>Cancel</button>
+                <button type="submit" className="primary">Connect</button>
+              </div>
+            </form>
+          </Dialog>
+        )}
         {solveResultEditor ? (
           <Dialog title="Solve result"
             onClose={() => { if (!solveResultSaving) this.setState({ solveResultEditor: null }); }}>
