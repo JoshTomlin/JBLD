@@ -8,7 +8,9 @@ import { connectGanCube } from "gan-web-bluetooth";
 import Setting from "./component/Settings";
 import "bootstrap/dist/css/bootstrap.css";
 import Timer from "./component/Timer";
+import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
+import "./menu.css";
 import { LIBRARY_PREFERENCES_KEY, normalizeLibraryPreferences, normalizeLibraryFilters, readLibraryPreferences, writeLibraryPreferences, sameLibraryFilters } from "./utils/libraryPreferences";
 import { applySolveResult, getSolveResult, parseDnfReason, formatDnfReason } from "./utils/solveResult";
 import { Helmet } from "react-helmet";
@@ -44,6 +46,7 @@ import {
   bootstrapLegacyStorageIntoDatabase,
   bootstrapFallbackAlgLibrary,
   bootstrapPracticeStorageIntoDatabase,
+  DEFAULT_ALG_LAST_SEEN_AT,
   getAlgLibraryEntries,
   getAlgLibraryEntriesForCases,
   getAlgLibrarySummary,
@@ -64,6 +67,7 @@ import { APP_LAST_UPDATED_LABEL } from "./buildMeta";
 
 import LZString from "lz-string";
 import "react-base-table/styles.css";
+import "./secondary.css";
 
 const BUNDLED_ALG_LIBRARY_VERSION = "2026-06-19-v5";
 const FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT = 250;
@@ -841,7 +845,7 @@ class App extends React.Component {
 
     const requestId = ++this.algLibraryEntriesRequestId;
     this.setState({ algLibraryLoadingEntries: true });
-    await this.ensureBundledAlgLibraryLoaded({ refreshEntries: false, silent: true });
+    await this.waitForAlgLibrary();
 
     const result = await getAlgLibraryEntries({
       pieceType,
@@ -1364,7 +1368,7 @@ class App extends React.Component {
     });
 
     try {
-      await this.ensureBundledAlgLibraryLoaded({ refreshEntries: false, silent: true });
+      await this.waitForAlgLibrary();
       const result = await getAlgLibraryEntries({ pieceType: "all", search: "", limit: 5000 });
       this.setState({
         memoAuditEntries: Array.isArray(result.entries) ? result.entries : [],
@@ -1542,8 +1546,13 @@ class App extends React.Component {
     );
   };
 
-  ensureBundledAlgLibraryLoaded = async (options = {}) => {
-    const { refreshEntries = true, silent = false } = options;
+  waitForAlgLibrary = async () => {
+    // An early navigation can arrive while the first launch is still seeding or restoring edits.
+    await this.localPersistenceReady?.catch(() => null);
+    return this.ensureBundledAlgLibraryLoaded({ silent: true });
+  };
+
+  ensureBundledAlgLibraryLoaded = async ({ silent = false } = {}) => {
     const summary = await this.refreshAlgLibrarySummary();
     const totalCount = Array.isArray(summary && summary.counts)
       ? summary.counts.reduce((total, entry) => total + (Number(entry.count) || 0), 0)
@@ -1559,9 +1568,6 @@ class App extends React.Component {
       await replaceBundledAlgLibraryEntries(entries);
       await setLocalAppMetaValue("alg_library_seed_version", BUNDLED_ALG_LIBRARY_VERSION);
       const nextSummary = await this.refreshAlgLibrarySummary();
-      if (refreshEntries && this.state.activeView === "alg-library") {
-        await this.refreshAlgLibraryEntries();
-      }
       if (!silent) {
         this.setState({
           algLibraryNotice: `Loaded ${entries.length} bundled alg library entries automatically.`,
@@ -3699,6 +3705,7 @@ class App extends React.Component {
     this.setState({ loadingSolveDetailsCommLibrary: true });
 
     try {
+      await this.localPersistenceReady?.catch(() => null);
       const entries = await getAlgLibraryEntriesForCases(caseRefs);
       const libraryByCase = {};
       entries.forEach((entry) => {
@@ -4080,29 +4087,25 @@ class App extends React.Component {
     const dnf = isDnfValue(solve.DNF);
     const plusTwo = Number(solve.result_penalty) === 2;
     const rank = this.getSolveRankInSession(solve, pool);
+    const label = this.formatSolveResultLabel(solve);
     return (
-      <article key={solve.id || solve.date} className="history_card history_card_interactive">
-        <div className="history_solve_row">
-          <button type="button" className="history_time_button" aria-label={`Adjust result ${this.formatSolveResultLabel(solve)}`}
-            onClick={() => this.openSolveResultEditor(solve)}>
-            {this.convert_sec_to_format(solve.time_solve)}{plusTwo ? <small> +2</small> : null}<span aria-hidden="true">⌄</span>
+      <article key={solve.id || solve.date} className="history_card history_card_interactive history_record">
+        <button type="button" className="history_time_button" aria-label={`Adjust result ${label}`}
+          onClick={() => this.openSolveResultEditor(solve)}>
+          {this.convert_sec_to_format(solve.time_solve)}{plusTwo && <small> +2</small>}<span aria-hidden="true">⌄</span>
+        </button>
+        {dnf ? (
+          <button type="button" className="history_dnf_button" onClick={() => this.openSolveResultEditor(solve, "reason")}
+            aria-label={`DNF reason for ${label}`}>
+            <span className="history_dnf_badge">DNF</span><span>{solve.dnf_reason || "Add reason"}</span>
           </button>
-          <span className="history_card_subtitle history_split_times">
-            Memo {this.convert_sec_to_format(solve.memo_time)} · Exec {this.convert_sec_to_format(solve.exe_time)}
-          </span>
-        </div>
-        <div className="history_solve_row history_solve_row_meta">
-          {dnf ? (
-            <button type="button" className="history_dnf_button" onClick={() => this.openSolveResultEditor(solve, "reason")}
-              aria-label={`DNF reason for ${this.formatSolveResultLabel(solve)}`}>
-              <span className="history_dnf_badge">DNF</span><span>{solve.dnf_reason || "Add reason"}</span>
-            </button>
-          ) : <span className="history_card_subtitle">{plusTwo ? "+2 penalty" : `Success${rank ? ` · #${rank}` : ""}`}</span>}
-          <button type="button" className="history_details_button" onClick={() => this.openSolveDetails(solve)}
-            aria-label={`Open solve details ${this.formatSolveResultLabel(solve)}`}>
-            {this.formatDateLine(solve.date)} <span aria-hidden="true">›</span>
-          </button>
-        </div>
+        ) : <span className="history_outcome">{plusTwo ? "+2 penalty" : `Success${rank ? ` · #${rank}` : ""}`}</span>}
+        <button type="button" className="history_details_button" onClick={() => this.openSolveDetails(solve)}
+          aria-label={`Open solve details ${label}`}>
+          <span className="history_split_times">Memo {this.convert_sec_to_format(solve.memo_time)} · Exec {this.convert_sec_to_format(solve.exe_time)}</span>
+          <time>{this.formatDateLine(solve.date)}</time>
+          <span className="history_chevron" aria-hidden="true">›</span>
+        </button>
       </article>
     );
   };
@@ -4152,6 +4155,7 @@ class App extends React.Component {
 
   renderRecentCommCardContent = ({
     caseCode = "--",
+    showIdentity = true,
     pieceType = "",
     category = "",
     memoWord = "--",
@@ -4168,10 +4172,12 @@ class App extends React.Component {
 
     return (
       <React.Fragment>
-        <div className="comm_recent_header">
-          <strong>{caseCode || "--"}</strong>
-          <span>{metaLabel}</span>
-        </div>
+        {showIdentity ? (
+          <div className="comm_recent_header">
+            <strong>{caseCode || "--"}</strong>
+            <span>{metaLabel}</span>
+          </div>
+        ) : categoryLabel && <span className="section_meta">{categoryLabel}</span>}
         <div className="comm_recent_memo_row">
           <strong>{memoWord || "--"}</strong>
           <span>{description || "No comm notation saved"}</span>
@@ -4502,7 +4508,7 @@ class App extends React.Component {
   };
 
   loadAlgReviewOptions = async (pieceType = this.state.algReviewPieceType) => {
-    await this.ensureBundledAlgLibraryLoaded({ refreshEntries: false, silent: true });
+    await this.waitForAlgLibrary();
     const result = await getAlgLibraryEntries({ pieceType, search: "", limit: 5000 });
     const entries = Array.isArray(result && result.entries) ? result.entries : [];
     const groups = Array.from(
@@ -4514,7 +4520,7 @@ class App extends React.Component {
   };
 
   loadDrillFlowOptions = async (pieceType = this.getDrillFlowPieceType()) => {
-    await this.ensureBundledAlgLibraryLoaded({ refreshEntries: false, silent: true });
+    await this.waitForAlgLibrary();
     const result = await getAlgLibraryEntries({ pieceType, search: "", limit: 5000 });
     const entries = Array.isArray(result && result.entries) ? result.entries : [];
     const groups = Array.from(
@@ -4528,7 +4534,7 @@ class App extends React.Component {
   loadDrillStatsEntries = async () => {
     this.setState({ drillStatsLoading: true });
     try {
-      await this.ensureBundledAlgLibraryLoaded({ refreshEntries: false, silent: true });
+      await this.waitForAlgLibrary();
       const result = await getAlgLibraryEntries({ search: "", limit: 5000 });
       const entries = Array.isArray(result && result.entries) ? result.entries : [];
       this.setState({ drillStatsEntries: entries, drillStatsLoading: false });
@@ -4541,7 +4547,7 @@ class App extends React.Component {
   };
 
   getFilteredDrillEntries = async (options = {}) => {
-    await this.ensureBundledAlgLibraryLoaded({ refreshEntries: false, silent: true });
+    await this.waitForAlgLibrary();
     const forceRefresh = Boolean(options.forceRefresh);
 
     if (this.state.drillMode === "alg-review") {
@@ -6443,14 +6449,6 @@ class App extends React.Component {
       this.applyAlgLibraryFilters();
     }
 
-    if (!this.isLiveTimerView()) {
-      return;
-    }
-
-    const timerElement = document.getElementById("timer_element_2");
-    if (timerElement && typeof timerElement.focus === "function") {
-      timerElement.focus();
-    }
   };
   convert_time_to_sec = (time) => {
     let split_time = time.split(":");
@@ -6870,6 +6868,10 @@ class App extends React.Component {
       new Promise((r) => setTimeout(r, 2000)).then(() => {
         this.setState({ solve_status: "Ready for scrambling" });
       });
+    }
+    if (next_status === "Connect Cube") {
+      this.setState({ solve_status: next_status });
+      return;
     }
     if (
       this.state.solve_status === "Connect Cube" &&
@@ -7348,7 +7350,7 @@ class App extends React.Component {
   exportAlgLibrary = async (options = {}) => {
     const { showNotice = true, fileLabel = "", throwOnError = false } = options;
     try {
-      await this.ensureBundledAlgLibraryLoaded({ refreshEntries: false, silent: true });
+      await this.waitForAlgLibrary();
       const result = await getAlgLibraryEntries({
         pieceType: "all",
         search: "",
@@ -7430,7 +7432,7 @@ class App extends React.Component {
     const chartSolves = recentSolves
       .filter(({ DNF, time_solve }) => !isDnfValue(DNF) && Number.isFinite(parseFloat(time_solve)))
       .slice(0, 20);
-    const chartTimes = chartSolves.map(({ time_solve }) => parseFloat(time_solve));
+    const chartTimes = chartSolves.map(({ time_solve }) => parseFloat(time_solve)).reverse();
     const dnfCount = recentSolves.filter(({ DNF }) => isDnfValue(DNF)).length;
     const completedCount = recentSolves.length - dnfCount;
     const latestSolve = recentSolves[0] || null;
@@ -7459,7 +7461,7 @@ class App extends React.Component {
     const practiceCornersCount = practiceSolves.filter((solve) => solve.practice_type === "corners").length;
     const practiceRecentCommHistory = this.getRecentCommHistory(recentPracticeSolves, 8);
     const practiceChartSolves = practiceValidSolves.slice(0, 20);
-    const practiceChartTimes = practiceChartSolves.map(({ time_solve }) => parseFloat(time_solve));
+    const practiceChartTimes = practiceChartSolves.map(({ time_solve }) => parseFloat(time_solve)).reverse();
     const memoText = latestSolve ? this.convert_sec_to_format(latestSolve.memo_time) : "--";
     const execText = latestSolve ? this.convert_sec_to_format(latestSolve.exe_time) : "--";
     const latestFive = recentSolves.slice(0, 5);
@@ -7585,18 +7587,8 @@ class App extends React.Component {
         heading: "Recent solves and reconstruction review live here.",
         body: "Use the latest solve cards to inspect times, memo, and CubeDB links quickly.",
       },
-      stats: {
-        title: "Stats",
-        eyebrow: "Stats",
-        heading: "Execution trends, memo splits, and progress charts belong here.",
-        body: "This view uses your stored solve data to mirror the analytics screen direction from Figma.",
-      },
-      sessions: {
-        title: "Sessions",
-        eyebrow: "Sessions",
-        heading: "Session management and drill groups can move into this view.",
-        body: "Until real session grouping exists, this screen summarizes the recent solve set as one active session.",
-      },
+      stats: { title: "Stats" },
+      sessions: { title: "Sessions" },
     };
     const currentView = viewConfig[this.state.activeView] || viewConfig.solve;
     const selectedSolveDetailsPool =
@@ -7716,7 +7708,7 @@ class App extends React.Component {
           {this.state.drillSessionActive ? (
             <React.Fragment>
               <button type="button" className="drill_close_button" onClick={this.endDrillSession} aria-label="End drill">
-                x
+                ×
               </button>
               <article className="drill_prompt_card drill_prompt_card_active">
                 <div className="drill_prompt_eyebrow">
@@ -7739,61 +7731,6 @@ class App extends React.Component {
                 <div className="drill_prompt_hint">
                   {this.state.drillStatusMessage || "Turn to start"}
                   {!reviewMode && this.state.drillNextEntry ? ` | Up next: ${nextPrompt}` : ""}
-                </div>
-                <div className={`drill_prompt_actions ${reviewMode ? "drill_prompt_actions_review" : "drill_prompt_actions_active"}`}>
-                  {reviewMode ? (
-                    <React.Fragment>
-                      <button
-                        type="button"
-                        className="drill_action_button drill_action_button_secondary"
-                        onClick={this.backAlgReviewEntry}
-                        disabled={(this.state.drillCurrentIndex || 0) <= 0}
-                      >
-                        Back
-                      </button>
-                      <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.retryDrillEntry}>
-                        Retry
-                      </button>
-                      <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.toggleAlgReviewPeek}>
-                        Peek
-                      </button>
-                      <button
-                        type="button"
-                        className="drill_action_button drill_action_button_secondary"
-                        onClick={() => this.openAlgReviewEditor(activeReviewEntry)}
-                        disabled={!activeReviewEntry}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="drill_action_button drill_action_button_secondary"
-                        onClick={() => this.advanceDrillSession({ skipped: true })}
-                      >
-                        Skip
-                      </button>
-                      <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.pauseDrillSession}>
-                        Pause
-                      </button>
-                    </React.Fragment>
-                  ) : (
-                    <React.Fragment>
-                      <button
-                        type="button"
-                        className="drill_action_button drill_action_button_secondary"
-                        onClick={() => this.advanceDrillSession({ skipped: true })}
-                      >
-                        Skip
-                      </button>
-                      <button
-                        type="button"
-                        className="drill_action_button drill_action_button_secondary"
-                        onClick={() => this.advanceDrillSession({ missed: true })}
-                      >
-                        Missed
-                      </button>
-                    </React.Fragment>
-                  )}
                 </div>
               </article>
               <div className="drill_fullscreen_stats">
@@ -7881,23 +7818,81 @@ class App extends React.Component {
                   <strong>{currentDrillMoves || "..."}</strong>
                 </div>
               ) : null}
+              <div className={`drill_prompt_actions ${reviewMode ? "drill_prompt_actions_review" : "drill_prompt_actions_active"}`}>
+                {reviewMode ? (
+                  <React.Fragment>
+                    <button
+                      type="button"
+                      className="drill_action_button drill_action_button_secondary"
+                      onClick={this.backAlgReviewEntry}
+                      disabled={(this.state.drillCurrentIndex || 0) <= 0}
+                    >
+                      Back
+                    </button>
+                    <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.retryDrillEntry}>
+                      Retry
+                    </button>
+                    <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.toggleAlgReviewPeek}>
+                      Peek
+                    </button>
+                    <button
+                      type="button"
+                      className="drill_action_button drill_action_button_secondary"
+                      onClick={() => this.openAlgReviewEditor(activeReviewEntry)}
+                      disabled={!activeReviewEntry}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="drill_action_button drill_action_button_secondary"
+                      onClick={() => this.advanceDrillSession({ skipped: true })}
+                    >
+                      Skip
+                    </button>
+                    <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.pauseDrillSession}>
+                      Pause
+                    </button>
+                  </React.Fragment>
+                ) : (
+                  <React.Fragment>
+                    <button
+                      type="button"
+                      className="drill_action_button drill_action_button_secondary"
+                      onClick={() => this.advanceDrillSession({ skipped: true })}
+                    >
+                      Skip
+                    </button>
+                    <button
+                      type="button"
+                      className="drill_action_button drill_action_button_secondary"
+                      onClick={() => this.advanceDrillSession({ missed: true })}
+                    >
+                      Missed
+                    </button>
+                  </React.Fragment>
+                )}
+              </div>
             </React.Fragment>
           ) : (
             <React.Fragment>
               {drillTab === "setup" ? (
                 <div className="drill_setup_panel">
-                  <div className="drill_setup_top">
-                    <label className="drill_select_label drill_select_label_type">
-                      Drill Type
-                      <select
-                        className="drill_select"
-                        value={this.state.drillMode}
-                        onChange={(event) => this.setDrillMode(event.target.value)}
-                      >
-                        <option value="alg-review">Alg Review</option>
-                        <option value="memo-flow">Flow</option>
-                      </select>
-                    </label>
+                  <div className="drill_setup_modes" role="group" aria-label="Drill type">
+                    <button
+                      type="button"
+                      aria-pressed={reviewMode}
+                      onClick={() => this.setDrillMode("alg-review")}
+                    >
+                      Alg Review
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!reviewMode}
+                      onClick={() => this.setDrillMode("memo-flow")}
+                    >
+                      Flow
+                    </button>
                   </div>
                   <div className="drill_setup_grid">
                     <label className="drill_select_label">
@@ -7940,7 +7935,7 @@ class App extends React.Component {
                     </label>
                   </div>
                   <label className="drill_select_label drill_last_seen_filter">
-                    Last Seen More Than
+                    Last seen more than
                     <span className="drill_number_suffix">
                       <input
                         type="number"
@@ -7958,10 +7953,11 @@ class App extends React.Component {
                     </span>
                   </label>
                   <div className="drill_prompt_mode_panel">
-                    <span className="drill_filter_label">Prompt Mode</span>
-                    <div className="drill_mode_toggle">
+                    <span className="drill_filter_label">Prompt mode</span>
+                    <div className="drill_mode_toggle" role="group" aria-label="Prompt mode">
                       <button
                         type="button"
+                        aria-pressed={this.state.drillDisplayMode === "current"}
                         className={`drill_chip ${this.state.drillDisplayMode === "current" ? "drill_chip_active" : ""}`}
                         onClick={() => this.setState({ drillDisplayMode: "current" })}
                       >
@@ -7969,6 +7965,7 @@ class App extends React.Component {
                       </button>
                       <button
                         type="button"
+                        aria-pressed={this.state.drillDisplayMode === "next"}
                         className={`drill_chip ${this.state.drillDisplayMode === "next" ? "drill_chip_active" : ""}`}
                         onClick={() => this.setState({ drillDisplayMode: "next" })}
                       >
@@ -7976,6 +7973,10 @@ class App extends React.Component {
                       </button>
                     </div>
                   </div>
+                  {!this.state.drillLoading && (this.state.drillStatusMessage === "No algs found for this set" ||
+                    this.state.drillStatusMessage === "Could not load drill algs") ? (
+                    <p className="drill_setup_status" role="status">{this.state.drillStatusMessage}</p>
+                  ) : null}
                   <div className="drill_setup_actions">
                     <button type="button" className="drill_action_button drill_start_button" onClick={this.startDrillSession} disabled={this.state.drillLoading}>
                       {this.state.drillLoading ? "Loading..." : reviewMode ? "Start Alg Review" : "Start Flow"}
@@ -8096,13 +8097,7 @@ class App extends React.Component {
                     </div>
                   )}
                 </div>
-              ) : (
-                <div className="drill_page_panel">
-                  <div className="empty_state_card">
-                    <div className="placeholder_text">This Drill page is ready for the next idea.</div>
-                  </div>
-                </div>
-              )}
+              ) : null}
             </React.Fragment>
           )}
           {editorDraft && activeEditorEntry ? (
@@ -8293,19 +8288,19 @@ class App extends React.Component {
             <div className="breakdown_card">
               <span>Recent Matches</span>
               <strong>
-                {algLibraryMatchCounts.match || "--"}
+                {algLibraryMatchCounts.match}
               </strong>
             </div>
             <div className="breakdown_card">
               <span>Needs Review</span>
               <strong>
-                {algLibraryMatchCounts.review || "--"}
+                {algLibraryMatchCounts.review}
               </strong>
             </div>
             <div className="breakdown_card">
               <span>Missing Cases</span>
               <strong>
-                {algLibraryMatchCounts.missing || "--"}
+                {algLibraryMatchCounts.missing}
               </strong>
             </div>
             <div className="breakdown_card">
@@ -8323,103 +8318,74 @@ class App extends React.Component {
           </div>
           ) : null}
           {this.state.algLibraryTab === "manage" ? (
-          <React.Fragment>
-          <div className="study_library_grid">
-            <article className="study_library_card">
-              <div className="study_library_title">Reset to Defaults</div>
-              <div className="study_library_text">
-                This rebuilds the local library from the bundled defaults and overwrites saved edits on this device.
-              </div>
-              <div className="study_library_action_row">
-                <button
-                  type="button"
-                  className="study_library_button"
-                  onClick={this.resetBundledAlgLibrary}
-                  disabled={this.state.algLibraryImporting}
-                >
-                  {this.state.algLibraryImporting ? "Resetting..." : "Reset Library to Default"}
-                </button>
-              </div>
-              {this.state.algLibraryNotice ? (
-                <div className="study_library_notice">{this.state.algLibraryNotice}</div>
-              ) : null}
-            </article>
-            <article className="study_library_card">
-              <div className="study_library_title">Export Library</div>
-              <div className="study_library_text">
-                Download the current local library as a workbook with separate sheets for edges, corners, twists, flips, and parity.
-              </div>
-              <div className="study_library_action_row">
-                <button type="button" className="study_library_button" onClick={this.exportAlgLibrary}>
-                  Export Library Workbook
-                </button>
-              </div>
-            </article>
-            <article className="study_library_card">
-              <div className="study_library_title">Memo Audit</div>
-              <div className="alg_library_detail_grid">
-                <div className="alg_library_detail_block">
-                  <span>Rows</span>
-                  <strong>{this.state.memoAuditEntries.length ? memoAuditRows.length : "--"}</strong>
-                </div>
-                <div className="alg_library_detail_block">
-                  <span>Mismatches</span>
-                  <strong>{this.state.memoAuditEntries.length ? memoAuditMismatchCount || "--" : "--"}</strong>
-                </div>
-              </div>
-              <div className="study_library_action_row">
-                <button
-                  type="button"
-                  className="study_library_button"
-                  onClick={this.openMemoAudit}
-                  disabled={this.state.memoAuditLoading}
-                >
-                  {this.state.memoAuditLoading ? "Opening..." : "Open Memo Audit"}
-                </button>
-              </div>
+            <div className="library_management">
+              <button type="button" className="management_row" onClick={this.exportAlgLibrary}>
+                <span>
+                  <strong>Export workbook</strong>
+                  <small>Download all five case types as an Excel file.</small>
+                </span>
+                <span className="management_action">Export</span>
+              </button>
+              <button
+                type="button"
+                className="management_row"
+                onClick={this.openMemoAudit}
+                disabled={this.state.memoAuditLoading}
+              >
+                <span>
+                  <strong>Memo audit</strong>
+                  <small>
+                    {this.state.memoAuditEntries.length
+                      ? `${memoAuditRows.length} rows · ${memoAuditMismatchCount} mismatches`
+                      : "Compare edge and corner words for each pair."}
+                  </small>
+                </span>
+                <span className="management_action">{this.state.memoAuditLoading ? "Opening…" : "Open"}</span>
+              </button>
               {this.state.memoAuditNotice ? (
-                <div className="study_library_notice">{this.state.memoAuditNotice}</div>
+                <div className="study_library_notice" role="status">{this.state.memoAuditNotice}</div>
               ) : null}
-            </article>
-            <article className="study_library_card">
-              <div className="study_library_title">Updated Entries</div>
-              <div className="study_library_text">
-                {algLibraryCounts.length
-                  ? algLibraryCounts.map((entry) => `${entry.piece_type}: ${entry.count}`).join(" | ")
-                  : "The library will summarize itself here after the bundled dataset finishes loading."}
-              </div>
-              <div className="alg_library_detail_grid">
-                <div className="alg_library_detail_block">
-                  <span>Total Comms</span>
-                  <strong>{algLibraryTotal || "--"}</strong>
-                </div>
-                <div className="alg_library_detail_block">
-                  <span>Recent Imports</span>
-                  <strong>{algLibraryRecentEntries.length || "--"}</strong>
-                </div>
-              </div>
-              {algLibraryRecentEntries.length ? (
-                <div className="study_library_entry_list">
-                  {algLibraryRecentEntries.map((entry) => (
-                    <div key={entry.id} className="study_library_entry">
-                      <div className="study_library_entry_header">
-                        <strong>{entry.case_code}</strong>
-                        <span>{entry.piece_type}</span>
-                      </div>
-                      <div className="study_library_entry_alg">
-                        {(entry.memo_word || "--")}{entry.category ? ` | ${this.formatAlgLibraryCategory(entry.category)}` : ""}
-                      </div>
-                      <div className="study_library_entry_alg">{entry.description || "--"}</div>
-                      {entry.last_seen_at ? (
-                        <div className="study_library_entry_alg">Last seen: {formatHistoryDate(entry.last_seen_at)}</div>
-                      ) : null}
+              <details className="library_updates">
+                <summary>
+                  <span>Updated entries</span>
+                  <small>{algLibraryRecentEntries.length} recent</small>
+                </summary>
+                <p>
+                  {algLibraryTotal} total comms
+                  {algLibraryCounts.map((entry) => ` · ${entry.count} ${entry.piece_type}`)}
+                </p>
+                {algLibraryRecentEntries.map((entry) => (
+                  <div key={entry.id} className="study_library_entry">
+                    <div className="study_library_entry_header">
+                      <strong>{entry.case_code}</strong>
+                      <span>{entry.piece_type}</span>
                     </div>
-                  ))}
-                </div>
+                    <div className="study_library_entry_alg">
+                      {entry.memo_word || "—"}{entry.category ? ` · ${this.formatAlgLibraryCategory(entry.category)}` : ""}
+                    </div>
+                    {entry.description ? <div className="study_library_entry_alg">{entry.description}</div> : null}
+                    {entry.last_seen_at ? (
+                      <div className="study_library_entry_alg">Last seen {formatHistoryDate(entry.last_seen_at)}</div>
+                    ) : null}
+                  </div>
+                ))}
+              </details>
+              <button
+                type="button"
+                className="management_row management_reset"
+                onClick={this.resetBundledAlgLibrary}
+                disabled={this.state.algLibraryImporting}
+              >
+                <span>
+                  <strong>Restore default library</strong>
+                  <small>Replaces your saved algorithms and edits on this device.</small>
+                </span>
+                <span className="management_action">{this.state.algLibraryImporting ? "Resetting…" : "Reset"}</span>
+              </button>
+              {this.state.algLibraryNotice ? (
+                <div className="study_library_notice" role="status">{this.state.algLibraryNotice}</div>
               ) : null}
-            </article>
-          </div>
-          </React.Fragment>
+            </div>
           ) : null}
           {this.state.algLibraryTab === "search" ? (
           <React.Fragment>
@@ -8495,8 +8461,9 @@ class App extends React.Component {
                   ? `${entry.piece_type.charAt(0).toUpperCase()}${entry.piece_type.slice(1)}`
                   : "";
                 const categoryLabel = this.formatAlgLibraryCategory(entry.category);
-                const cardTypeLabel = [pieceLabel, categoryLabel].filter(Boolean).join(" | ");
-                const lastSeenLabel = entry.last_seen_at ? formatHistoryDate(entry.last_seen_at) : "";
+                const cardTypeLabel = [pieceLabel, categoryLabel].filter(Boolean).join(" · ");
+                const lastSeenLabel = entry.last_seen_at && new Date(entry.last_seen_at).getTime() !== Date.parse(DEFAULT_ALG_LAST_SEEN_AT)
+                  ? formatHistoryDate(entry.last_seen_at) : "";
                 const displayMemoWord = this.getAlgLibraryDisplayMemoWord(entry);
                 const isSpecialEntry = this.isAlgLibrarySpecialEntry(entry);
 
@@ -8559,26 +8526,18 @@ class App extends React.Component {
                       </React.Fragment>
                     ) : (
                       <React.Fragment>
-                        <div className="alg_library_card_pair">
-                          <strong>{entry.case_code}</strong>
+                        <div className="library_entry_heading">
+                          <div className="alg_library_card_pair"><strong>{entry.case_code}</strong></div>
+                          <div className="alg_library_card_memo_line">
+                            <strong>{isSpecialEntry ? <em className="alg_library_special_label">{displayMemoWord}</em> : displayMemoWord}</strong>
+                          </div>
+                        </div>
+                        <div className="library_entry_meta">
                           <span>{cardTypeLabel}</span>
+                          {lastSeenLabel && <span>Seen {lastSeenLabel}</span>}
                         </div>
-                        <div className="alg_library_card_memo_line">
-                          <strong>
-                            {isSpecialEntry ? (
-                              <em className="alg_library_special_label">{displayMemoWord}</em>
-                            ) : (
-                              displayMemoWord
-                            )}
-                          </strong>
-                          <span>{lastSeenLabel}</span>
-                        </div>
-                        <div className="alg_library_card_notation">
-                          {entry.description || "--"}
-                        </div>
-                        <div className="alg_library_card_alg_text">
-                          {entry.alg || "--"}
-                        </div>
+                        {entry.description && <div className="alg_library_card_notation">{entry.description}</div>}
+                        {entry.alg && <div className="alg_library_card_alg_text">{entry.alg}</div>}
                         <button
                           type="button"
                           className="alg_library_icon_button alg_library_icon_button_small alg_library_card_edit_button"
@@ -8767,10 +8726,7 @@ class App extends React.Component {
               recentSolves.map((solve) => this.renderHistorySolve(solve, (activeSession && activeSession.solves) || []))
             ) : (
               <div className="empty_state_card">
-                <div className="placeholder_eyebrow">History</div>
-                <div className="placeholder_text">
-                  Complete a solve and this screen will start filling with recent attempts.
-                </div>
+                <div className="placeholder_text">No solves in this session yet.</div>
               </div>
             )}
           </div>
@@ -8782,8 +8738,7 @@ class App extends React.Component {
           <section className="stats_screen view_panel">
             <div className="stats_header">
               <div>
-                <div className="placeholder_title">Session Stats</div>
-                <div className="placeholder_text">{currentView.body}</div>
+                <h2 className="secondary_title">{activeSession ? activeSession.name : "Session stats"}</h2>
               </div>
               <div className="section_meta">{completedCount} completed</div>
             </div>
@@ -8823,24 +8778,22 @@ class App extends React.Component {
                 <strong>{this.formatSummaryValue(this.state.averages.bao12.time)}</strong>
               </div>
             </div>
-            <div className="personal_best_card">
-              <div>
-                <div className="placeholder_eyebrow">Personal Best</div>
-                <div className="personal_best_value">
-                  {bestSingle === null ? "--" : this.convert_sec_to_format(bestSingle)}
-                </div>
-              </div>
-              <div className="personal_best_badge">
-                {trendLabel === "Trending faster" ? "Up" : "PB"}
-              </div>
+            <div className="session_best_line">
+              <span>Session best</span>
+              <strong>{bestSingle === null ? "—" : this.convert_sec_to_format(bestSingle)}</strong>
+              {trendLabel === "Trending faster" ? <small>{trendLabel}</small> : null}
             </div>
              <div className="chart_card">
                <div className="chart_card_header">
                  <div className="chart_card_title">Session Progress</div>
-                 <div className="section_meta">Last {chartTimes.length || 0} solves</div>
+                 <div className="section_meta">{chartTimes.length ? `Last ${chartTimes.length} successful` : ""}</div>
                </div>
               {chartPath ? (
-                <div className="chart_canvas">
+                <div
+                  className="chart_canvas"
+                  role="img"
+                  aria-label={`Successful solve times from oldest to newest, starting at ${this.convert_sec_to_format(chartTimes[0])} and ending at ${this.convert_sec_to_format(chartTimes[chartTimes.length - 1])}.`}
+                >
                   <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                     <path className="chart_grid" d="M 0 20 L 100 20 M 0 50 L 100 50 M 0 80 L 100 80" />
                     <path className="chart_area" d={`${chartPath} L 100 100 L 0 100 Z`} />
@@ -8888,140 +8841,62 @@ class App extends React.Component {
                 </div>
               ) : (
                 <div className="empty_state_card">
-                  <div className="placeholder_eyebrow">Stats</div>
-                  <div className="placeholder_text">
-                    Parsed comm history will start appearing here once you log a few reviewed solves.
-                  </div>
+                  <div className="placeholder_text">Record a solve to see per-case recognition and execution times.</div>
                 </div>
               )}
             </div>
           </section>
         );
-        } else {
-          const latestSessionTime =
-          recentSolves.length && recentSolves[0].time_solve
-            ? this.convert_sec_to_format(recentSolves[0].time_solve)
-            : "--";
+      } else {
+        const latestSessionTime = latestSolve ? this.formatSolveResultLabel(latestSolve) : "—";
         mainView = (
           <section className="sessions_screen view_panel">
             <div className="section_header">
               <div>
-                <div className="placeholder_title">Session Dashboard</div>
-                <div className="placeholder_text">{currentView.body}</div>
+                <span className="secondary_caption">Active session</span>
+                <h2 className="secondary_title">{activeSession ? activeSession.name : "3x3 BLD"}</h2>
               </div>
-              <button
-                type="button"
-                className="session_create_button"
-                onClick={this.startNewSession}
-              >
-                Start New Session
-              </button>
+              <button type="button" className="session_create_button" onClick={this.startNewSession}>New session</button>
             </div>
-            <div className="session_hero">
-              <div className="session_hero_main">
-                <div className="placeholder_eyebrow">Current Training Block</div>
-                <div className="session_hero_title">
-                  {activeSession ? activeSession.name : "3x3 BLD"}
-                </div>
-                <div className="session_hero_text">
-                  {sessionCount
-                    ? `${sessionCount} solves logged in the active session.`
-                    : "No solves logged yet."}
-                </div>
+            <dl className="session_measures">
+              <div><dt>Solves</dt><dd>{sessionCount}</dd></div>
+              <div>
+                <dt>Best time</dt>
+                <dd>{activeSessionSummary.bestSingle === null ? "—" : this.convert_sec_to_format(activeSessionSummary.bestSingle)}</dd>
               </div>
-              <div className="session_hero_stats">
-                <div>
-                  <span>PB</span>
-                  <strong>
-                    {activeSessionSummary.bestSingle === null
-                      ? "--"
-                      : this.convert_sec_to_format(activeSessionSummary.bestSingle)}
-                  </strong>
-                </div>
-                <div>
-                  <span>Success</span>
-                  <strong>{activeSessionSummary.successText}</strong>
-                </div>
-              </div>
+              <div><dt>Success</dt><dd>{activeSessionSummary.successText}</dd></div>
+              <div><dt>Memo avg</dt><dd>{this.formatSummaryValue(this.state.averages.memo)}</dd></div>
+            </dl>
+            <div className="session_latest">
+              <span>Latest attempt{latestSolve ? <small>{formatDate(latestSolve.date)}</small> : null}</span>
+              <strong>{latestSessionTime}</strong>
             </div>
-            <div className="session_cards">
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Active Session</div>
-                  <div className="session_card_subtitle">
-                    {activeSession ? activeSession.name : "No active session"}
-                  </div>
-                </div>
-                <div className="session_card_value">{sessionCount} solves</div>
-              </article>
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Saved Sessions</div>
-                  <div className="session_card_subtitle">
-                    {sessions.length ? `${sessions.length} available locally` : "No sessions yet"}
-                  </div>
-                </div>
-                <div className="session_card_value">Current {activeSession ? sessions.findIndex((session) => session.id === activeSession.id) + 1 : "--"}</div>
-              </article>
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Latest Attempt</div>
-                  <div className="session_card_subtitle">
-                    {recentSolves[0] ? formatDate(recentSolves[0].date) : "No solves yet"}
-                  </div>
-                </div>
-                <div className="session_card_value">{latestSessionTime}</div>
-              </article>
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Memo Average</div>
-                  <div className="session_card_subtitle">Current session</div>
-                </div>
-                <div className="session_card_value">{this.formatSummaryValue(this.state.averages.memo)}</div>
-              </article>
-            </div>
-            <div className="session_recent_block">
+            <section className="session_directory">
               <div className="chart_card_header">
-                <div className="chart_card_title">Saved Sessions</div>
-                <div className="section_meta">{sessions.length} total</div>
+                <h3 className="secondary_subtitle">Saved sessions</h3>
+                <span className="section_meta">{sessions.length} total</span>
               </div>
-              <div className="session_recent_list">
-                {sessions.length ? (
-                  sessions.slice(0, 12).map((session, index) => {
-                    const summary = this.getSessionSummary(session);
-                    const latestSolve = summary.latest;
-
-                    return (
-                    <div
-                      key={session.id || index}
-                      className="session_recent_row"
-                      role="button"
-                      tabIndex="0"
-                      onClick={() => this.activateSession(session.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          this.activateSession(session.id);
-                        }
-                      }}
-                    >
-                      <span>{session.id === this.state.activeSessionId ? "Active" : `#${sessions.length - index}`}</span>
-                      <strong>
-                        {session.name}
-                      </strong>
-                      <span>
-                        {latestSolve
-                          ? this.convert_sec_to_format(latestSolve.time_solve)
-                          : `${summary.count} solves`}
-                      </span>
-                    </div>
-                    );
-                  })
-                ) : (
-                  <div className="empty_chart_state">New sessions will show up here once you create them.</div>
-                )}
-              </div>
-            </div>
+              {sessions.map((session) => {
+                const summary = this.getSessionSummary(session);
+                const isActive = session.id === this.state.activeSessionId;
+                return (
+                  <button
+                    key={session.id}
+                    type="button"
+                    className="session_choice"
+                    aria-current={isActive ? "true" : undefined}
+                    onClick={() => this.activateSession(session.id)}
+                  >
+                    <span>
+                      <strong>{session.name}</strong>
+                      <small>{summary.count} {summary.count === 1 ? "solve" : "solves"}{summary.latest ? ` · Latest ${this.formatSolveResultLabel(summary.latest)}` : ""}</small>
+                    </span>
+                    <span className="session_choice_status">{isActive ? "Active" : "Switch"}</span>
+                  </button>
+                );
+              })}
+              {!sessions.length ? <p className="secondary_caption">Create a session to start recording.</p> : null}
+            </section>
           </section>
         );
       }
@@ -9033,8 +8908,7 @@ class App extends React.Component {
           <section className="history_screen view_panel">
             <div className="history_header">
               <div>
-                <div className="placeholder_title">Practise History</div>
-                <div className="placeholder_text">Edges-only and corners-only attempts only.</div>
+                <h2 className="secondary_title">Practise history</h2>
               </div>
               <div className="history_solve_count">{practiceCountLabel}</div>
             </div>
@@ -9057,8 +8931,7 @@ class App extends React.Component {
           <section className="stats_screen view_panel">
             <div className="stats_header">
               <div>
-                <div className="placeholder_title">Practise Stats</div>
-                <div className="placeholder_text">Only practise solves are included here.</div>
+                <h2 className="secondary_title">Practise stats</h2>
               </div>
               <div className="section_meta">{practiceCompletedCount} completed</div>
             </div>
@@ -9101,10 +8974,14 @@ class App extends React.Component {
             <div className="chart_card">
               <div className="chart_card_header">
                 <div className="chart_card_title">Practise Progress</div>
-                <div className="section_meta">Last {practiceChartTimes.length || 0} solves</div>
+                <div className="section_meta">{practiceChartTimes.length ? `Last ${practiceChartTimes.length} successful` : ""}</div>
               </div>
               {practiceChartPath ? (
-                <div className="chart_canvas">
+                <div
+                  className="chart_canvas"
+                  role="img"
+                  aria-label={`Successful solve times from oldest to newest, starting at ${this.convert_sec_to_format(practiceChartTimes[0])} and ending at ${this.convert_sec_to_format(practiceChartTimes[practiceChartTimes.length - 1])}.`}
+                >
                   <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                     <path className="chart_grid" d="M 0 20 L 100 20 M 0 50 L 100 50 M 0 80 L 100 80" />
                     <path className="chart_area" d={`${practiceChartPath} L 100 100 L 0 100 Z`} />
@@ -9152,8 +9029,7 @@ class App extends React.Component {
                 </div>
               ) : (
                 <div className="empty_state_card">
-                  <div className="placeholder_eyebrow">Practise</div>
-                  <div className="placeholder_text">Parsed comm history will appear here after practise solves.</div>
+                  <div className="placeholder_text">Record a practice attempt to see per-case times.</div>
                 </div>
               )}
             </div>
@@ -9162,75 +9038,33 @@ class App extends React.Component {
       } else if (practiceTab === "sessions") {
         mainView = (
           <section className="sessions_screen view_panel">
-            <div className="section_header">
+            <div>
+              <span className="secondary_caption">Practise session</span>
+              <h2 className="secondary_title">Edges + corners</h2>
+            </div>
+            <dl className="session_measures">
+              <div><dt>Attempts</dt><dd>{practiceSolves.length}</dd></div>
+              <div><dt>Best time</dt><dd>{practiceBestText}</dd></div>
+              <div><dt>Success</dt><dd>{practiceAccuracyText}</dd></div>
+            </dl>
+            <dl className="practice_session_rows">
+              <div><dt>Edges only</dt><dd>{practiceEdgesCount}</dd></div>
+              <div><dt>Corners only</dt><dd>{practiceCornersCount}</dd></div>
               <div>
-                <div className="placeholder_title">Practise Session</div>
-                <div className="placeholder_text">A separate practice-only block for edges and corners scrambles.</div>
+                <dt>Latest attempt{latestPracticeSolve ? <small>{formatDate(latestPracticeSolve.date)}</small> : null}</dt>
+                <dd>{latestPracticeSolve ? this.formatSolveResultLabel(latestPracticeSolve) : "—"}</dd>
               </div>
-            </div>
-            <div className="session_hero">
-              <div className="session_hero_main">
-                <div className="placeholder_eyebrow">Current Practise Block</div>
-                <div className="session_hero_title">Edges + Corners</div>
-                <div className="session_hero_text">
-                  {practiceSolves.length
-                    ? `${practiceSolves.length} practise solves logged locally.`
-                    : "No practise solves logged yet."}
-                </div>
-              </div>
-              <div className="session_hero_stats">
-                <div>
-                  <span>Best</span>
-                  <strong>{practiceBestText}</strong>
-                </div>
-                <div>
-                  <span>Success</span>
-                  <strong>{practiceAccuracyText}</strong>
-                </div>
-              </div>
-            </div>
-            <div className="session_cards">
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Edges Only</div>
-                  <div className="session_card_subtitle">Practise solves</div>
-                </div>
-                <div className="session_card_value">{practiceEdgesCount}</div>
-              </article>
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Corners Only</div>
-                  <div className="session_card_subtitle">Practise solves</div>
-                </div>
-                <div className="session_card_value">{practiceCornersCount}</div>
-              </article>
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Latest Attempt</div>
-                  <div className="session_card_subtitle">
-                    {latestPracticeSolve ? formatDate(latestPracticeSolve.date) : "No solves yet"}
-                  </div>
-                </div>
-                <div className="session_card_value">
-                  {latestPracticeSolve ? this.convert_sec_to_format(latestPracticeSolve.time_solve) : "--"}
-                </div>
-              </article>
-              <article className="session_card">
-                <div>
-                  <div className="session_card_title">Current Type</div>
-                  <div className="session_card_subtitle">Scramble selector</div>
-                </div>
-                <div className="session_card_value">{this.getPracticeLabel()}</div>
-              </article>
-            </div>
+              <div><dt>Current scramble type</dt><dd>{this.getPracticeLabel()}</dd></div>
+            </dl>
           </section>
         );
       } else {
         mainView = (
           <section className="solve_screen practice_screen">
-            <div className="practice_selector" aria-label="Practise scramble type">
+            <div className="practice_selector" role="group" aria-label="Practise scramble type">
               <button
                 type="button"
+                aria-pressed={this.state.practiceScrambleType === "edges"}
                 className={`practice_toggle ${this.state.practiceScrambleType === "edges" ? "practice_toggle_active" : ""}`}
                 onClick={() => this.handlePracticeScrambleTypeChange("edges")}
               >
@@ -9238,6 +9072,7 @@ class App extends React.Component {
               </button>
               <button
                 type="button"
+                aria-pressed={this.state.practiceScrambleType === "corners"}
                 className={`practice_toggle ${this.state.practiceScrambleType === "corners" ? "practice_toggle_active" : ""}`}
                 onClick={() => this.handlePracticeScrambleTypeChange("corners")}
               >
@@ -9249,6 +9084,7 @@ class App extends React.Component {
               <Timer
                 scramble={this.getActiveScramble()}
                 solve_status={this.state.solve_status}
+                onConnect={this.connectGanCubeDirect}
                 displayTimeMs={timerDisplayMs}
                 onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
                 onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
@@ -9279,40 +9115,7 @@ class App extends React.Component {
               />
             </div>
 
-            <div className="last_solve_block">
-              <div className="last_solve_heading">Last practise solve{latestPracticeSolve ? <span>View details →</span> : null}</div>
-              {latestPracticeSolve ? (
-                <button
-                  type="button"
-                  className="last_solve_panel last_solve_panel_button"
-                  onClick={() => this.openSolveDetails(latestPracticeSolve)}
-                  aria-label="Open last practise solve details"
-                >
-                  <div className="last_solve_metrics">
-                    {lastPracticePanelData.metrics.map((metric) => (
-                      <div key={metric.label} className="last_solve_metric">
-                        <div className="split_metric_label">{metric.label}</div>
-                        <div className="split_metric_value">{metric.value}</div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="last_solve_summary">
-                    {lastPracticePanelData.lines.map((line) => (
-                      <div key={line.label} className="last_solve_comm_line">
-                        <span className="last_solve_comm_label">{line.label}:</span>
-                        <span className="last_solve_comm_value">{line.value}</span>
-                      </div>
-                    ))}
-                  </div>
-                </button>
-              ) : (
-                <div className="last_solve_panel">
-                  <div className="last_solve_summary">
-                    Practise solves will appear here without changing normal history.
-                  </div>
-                </div>
-              )}
-            </div>
+            <LastSolve practice solve={latestPracticeSolve} summary={lastPracticePanelData} onOpen={this.openSolveDetails} />
           </section>
         );
       }
@@ -9323,6 +9126,7 @@ class App extends React.Component {
             <Timer
               scramble={this.getActiveScramble()}
               solve_status={this.state.solve_status}
+                onConnect={this.connectGanCubeDirect}
               displayTimeMs={timerDisplayMs}
               onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
               onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
@@ -9353,40 +9157,7 @@ class App extends React.Component {
             />
           </div>
 
-          <div className="last_solve_block">
-            <div className="last_solve_heading">Last solve{latestSolve ? <span>View details →</span> : null}</div>
-            {latestSolve ? (
-              <button
-                type="button"
-                className="last_solve_panel last_solve_panel_button"
-                onClick={() => this.openSolveDetails(latestSolve)}
-                aria-label="Open last solve details"
-              >
-                <div className="last_solve_metrics">
-                  {lastSolvePanelData.metrics.map((metric) => (
-                    <div key={metric.label} className="last_solve_metric">
-                      <div className="split_metric_label">{metric.label}</div>
-                      <div className="split_metric_value">{metric.value}</div>
-                    </div>
-                  ))}
-                </div>
-                <div className="last_solve_summary">
-                  {lastSolvePanelData.lines.map((line) => (
-                    <div key={line.label} className="last_solve_comm_line">
-                      <span className="last_solve_comm_label">{line.label}:</span>
-                      <span className="last_solve_comm_value">{line.value}</span>
-                    </div>
-                  ))}
-                </div>
-              </button>
-            ) : (
-              <div className="last_solve_panel">
-                <div className="last_solve_summary">
-                  Your latest comms will appear here.
-                </div>
-              </div>
-            )}
-          </div>
+          <LastSolve solve={latestSolve} summary={lastSolvePanelData} onOpen={this.openSolveDetails} />
 
         </section>
       );
@@ -9411,6 +9182,7 @@ class App extends React.Component {
                 type="button"
                 className="icon_button"
                 aria-label="Open menu"
+                aria-haspopup="dialog"
                 onClick={() => this.setState({ showMenu: true, showBackupMenu: false })}
               >
                 <span className="icon_menu">
@@ -9423,11 +9195,15 @@ class App extends React.Component {
                 <div className="header_title">{currentView.title}</div>
               </div>
               <div className="header_actions">
-                <button type="button" className="header_library_button" onClick={() => this.setState({ activeView: "alg-library" })}>Library</button>
+                <button type="button" className="header_library_button"
+                  onClick={() => this.setState({ activeView: this.state.activeView === "alg-library" ? "solve" : "alg-library" })}>
+                  {this.state.activeView === "alg-library" ? "Solve" : "Library"}
+                </button>
                 <button
                 type="button"
                 className="icon_button"
                 aria-label="Open settings"
+                aria-haspopup="dialog"
                 onClick={() => this.setState({ showSettings: true })}
               >
                 <svg
@@ -9448,29 +9224,14 @@ class App extends React.Component {
             </header>
 
             {this.isLiveTimerView() ? (
-              <div
-                className="scramble_block"
-                onClick={this.copyScramble}
-                role="button"
-                tabIndex="0"
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    this.copyScramble();
-                  }
-                }}
-              >
-                <div className="scramble_label">Scramble</div>
-                <div className="scramble_value">{this.getActiveScramble()}</div>
-                <button
+              <section className="scramble_block" aria-label="Scramble">
+                <div className="scramble_bar">
+                  <span className="scramble_label">Scramble</span>
+                  <button
                   type="button"
                   className="scramble_refresh_button"
                   aria-label="New scramble"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    this.handle_scramble();
-                  }}
+                  onClick={() => this.handle_scramble()}
                 >
                   <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M20 6v5h-5" />
@@ -9478,6 +9239,11 @@ class App extends React.Component {
                     <path d="M19 11a7 7 0 0 0-12-4l-3 3" />
                     <path d="M5 13a7 7 0 0 0 12 4l3-3" />
                   </svg>
+                </button>
+                </div>
+                <button type="button" className="scramble_value scramble_copy" onClick={this.copyScramble}
+                  aria-label={`Copy scramble: ${this.getActiveScramble() || ""}`} title="Copy scramble">
+                  {this.getActiveScramble()}
                 </button>
                 {this.state.connectionNotice ? (
                   <div className="connection_notice connection_notice_floating" role="alert">
@@ -9495,7 +9261,7 @@ class App extends React.Component {
                     </button>
                   </div>
                 ) : null}
-              </div>
+              </section>
             ) : null}
 
             <main
@@ -9512,7 +9278,8 @@ class App extends React.Component {
                   <button
                     key={tab.value}
                     type="button"
-                    className={`nav_item ${this.state.algLibraryTab === tab.value ? "nav_item_active" : ""}`}
+                    className="nav_item"
+                    aria-current={this.state.algLibraryTab === tab.value ? "page" : undefined}
                     onClick={() => this.setState({ algLibraryTab: tab.value, algLibraryEditing: false })}
                   >
                     <span className={`nav_icon nav_icon_library nav_icon_library_${tab.icon}`}></span>
@@ -9524,7 +9291,8 @@ class App extends React.Component {
               <nav className="bottom_nav" aria-label="Practise">
                 <button
                   type="button"
-                  className={`nav_item ${(this.state.practiceTab || "solve") === "solve" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={(this.state.practiceTab || "solve") === "solve" ? "page" : undefined}
                   onClick={() => this.setState({ practiceTab: "solve" }, this.handle_scramble)}
                 >
                   <span className="nav_icon nav_icon_practice"></span>
@@ -9532,7 +9300,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.practiceTab === "history" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.practiceTab === "history" ? "page" : undefined}
                   onClick={() => this.setState({ practiceTab: "history" })}
                 >
                   <span className="nav_icon nav_icon_history"></span>
@@ -9540,7 +9309,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.practiceTab === "stats" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.practiceTab === "stats" ? "page" : undefined}
                   onClick={() => this.setState({ practiceTab: "stats" })}
                 >
                   <span className="nav_icon nav_icon_stats"></span>
@@ -9548,7 +9318,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.practiceTab === "sessions" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.practiceTab === "sessions" ? "page" : undefined}
                   onClick={() => this.setState({ practiceTab: "sessions" })}
                 >
                   <span className="nav_icon nav_icon_sessions"></span>
@@ -9559,7 +9330,8 @@ class App extends React.Component {
               <nav className="bottom_nav" aria-label="Drill">
                 <button
                   type="button"
-                  className={`nav_item ${(this.state.drillTab || "setup") === "setup" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={(this.state.drillTab || "setup") === "setup" ? "page" : undefined}
                   onClick={() => this.setState({ drillTab: "setup" })}
                 >
                   <span className="nav_icon nav_icon_solve"></span>
@@ -9567,7 +9339,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.drillTab === "recents" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.drillTab === "recents" ? "page" : undefined}
                   onClick={() => this.setState({ drillTab: "recents" })}
                 >
                   <span className="nav_icon nav_icon_history"></span>
@@ -9575,7 +9348,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.drillTab === "stats" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.drillTab === "stats" ? "page" : undefined}
                   onClick={() => {
                     this.setState({ drillTab: "stats" });
                     if (!this.state.drillStatsEntries.length) {
@@ -9586,20 +9360,13 @@ class App extends React.Component {
                   <span className="nav_icon nav_icon_stats"></span>
                   <span className="nav_label">Stats</span>
                 </button>
-                <button
-                  type="button"
-                  className={`nav_item ${this.state.drillTab === "more" ? "nav_item_active" : ""}`}
-                  onClick={() => this.setState({ drillTab: "more" })}
-                >
-                  <span className="nav_icon nav_icon_sessions"></span>
-                  <span className="nav_label">More</span>
-                </button>
               </nav>
             ) : (
               <nav className="bottom_nav" aria-label="Primary">
                 <button
                   type="button"
-                  className={`nav_item ${this.state.activeView === "solve" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.activeView === "solve" ? "page" : undefined}
                   onClick={() => this.setState({ activeView: "solve" }, this.handle_scramble)}
                 >
                   <span className="nav_icon nav_icon_solve"></span>
@@ -9607,7 +9374,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.activeView === "history" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.activeView === "history" ? "page" : undefined}
                   onClick={() => this.setState({ activeView: "history" })}
                 >
                   <span className="nav_icon nav_icon_history"></span>
@@ -9615,7 +9383,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.activeView === "stats" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.activeView === "stats" ? "page" : undefined}
                   onClick={() => this.setState({ activeView: "stats" })}
                 >
                   <span className="nav_icon nav_icon_stats"></span>
@@ -9623,7 +9392,8 @@ class App extends React.Component {
                 </button>
                 <button
                   type="button"
-                  className={`nav_item ${this.state.activeView === "sessions" ? "nav_item_active" : ""}`}
+                  className="nav_item"
+                  aria-current={this.state.activeView === "sessions" ? "page" : undefined}
                   onClick={() => this.setState({ activeView: "sessions" })}
                 >
                   <span className="nav_icon nav_icon_sessions"></span>
@@ -9635,160 +9405,70 @@ class App extends React.Component {
         </div>
 
         {this.state.showMenu ? (
-          <div
-            className="solve_modal_backdrop solve_modal_backdrop_drawer"
-            onClick={() => this.setState({ showMenu: false })}
-          >
-            <div className="menu_overlay menu_drawer" onClick={(event) => event.stopPropagation()}>
-              <div className="solve_modal_header">
-                <div>
-                  <div className="section_label">Menu</div>
-                </div>
+          <Dialog title="Menu" className="navigation_drawer" onClose={() => this.setState({ showMenu: false })}>
+            <nav className="drawer_destinations" aria-label="App sections">
+              {[
+                ["solve", "Solve"],
+                ["practice", "Practise"],
+                ["drill", "Drill"],
+                ["alg-library", "Alg Library"],
+              ].map(([view, label]) => (
                 <button
+                  key={view}
                   type="button"
-                  className="solve_modal_close solve_modal_close_subtle"
-                  aria-label="Close menu"
-                  onClick={() => this.setState({ showMenu: false })}
+                  aria-current={this.state.activeView === view ? "page" : undefined}
+                  onClick={() => {
+                    const previousView = this.state.activeView;
+                    const isTimer = view === "solve" || view === "practice";
+                    this.setState({
+                      showMenu: false,
+                      activeView: view,
+                      ...(view === "practice" ? { practiceTab: "solve" } : {}),
+                    }, isTimer && previousView !== view ? this.handle_scramble : undefined);
+                  }}
                 >
-                  ×
+                  {label}
                 </button>
-              </div>
-
-              <div className="menu_list">
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={() => this.setState({ showMenu: false, activeView: "solve" }, this.handle_scramble)}
-                >
-                  Solve
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={() => this.setState({ showMenu: false, activeView: "practice", practiceTab: "solve" }, this.handle_scramble)}
-                >
-                  Practise
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={() => this.setState({ showMenu: false, activeView: "drill" })}
-                >
-                  Drill
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={() => this.setState({ showMenu: false, activeView: "alg-library" })}
-                >
-                  Alg Library
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={() => this.setState({ showMenu: false, showSettings: true })}
-                >
-                  Settings
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={() => this.setState({ showMenu: false, showBackupMenu: true })}
-                >
-                  Backup
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={this.refreshAppWithoutClearingData}
-                >
-                  Update
-                </button>
-                <div className="menu_update_note">Last updated {APP_LAST_UPDATED_LABEL}</div>
-              </div>
+              ))}
+            </nav>
+            <div className="drawer_utilities">
+              <button type="button" onClick={() => this.setState({ showMenu: false, showSettings: true })}>
+                Settings
+              </button>
+              <button type="button" onClick={() => this.setState({ showMenu: false, showBackupMenu: true })}>
+                Backup
+              </button>
+              <button type="button" onClick={this.refreshAppWithoutClearingData}>Update app</button>
             </div>
-          </div>
+            <p className="drawer_version">Last updated {APP_LAST_UPDATED_LABEL}</p>
+          </Dialog>
         ) : null}
 
         {this.state.showBackupMenu ? (
-          <div
-            className="solve_modal_backdrop"
-            onClick={() => this.setState({ showBackupMenu: false })}
-          >
-            <div className="menu_overlay backup_overlay" onClick={(event) => event.stopPropagation()}>
-              <div className="solve_modal_header">
-                <div>
-                  <div className="section_label">Data</div>
-                  <div className="solve_modal_title">Backup</div>
-                </div>
-                <button
-                  type="button"
-                  className="solve_modal_close solve_modal_close_subtle"
-                  aria-label="Close backup"
-                  onClick={() => this.setState({ showBackupMenu: false })}
-                >
-                  Ã—
-                </button>
-              </div>
-
-              <div className="menu_list">
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={this.exportSolveBackup}
-                >
-                  Export Backup
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={this.triggerSolveBackupImport}
-                >
-                  Restore Backup
-                </button>
-                <button
-                  type="button"
-                  className="menu_item"
-                  onClick={this.resetLocalAppData}
-                >
-                  Reset Data
-                </button>
-              </div>
+          <Dialog title="Backup" className="preferences_sheet" onClose={() => this.setState({ showBackupMenu: false })}>
+            <div className="backup_rows">
+              <button type="button" onClick={this.exportSolveBackup}>Export backup</button>
+              <button type="button" onClick={this.triggerSolveBackupImport}>Restore backup</button>
+              <button type="button" className="backup_reset" onClick={this.resetLocalAppData}>Reset local data</button>
             </div>
-          </div>
+          </Dialog>
         ) : null}
 
         {this.state.showSettings ? (
-          <div
-            className="solve_modal_backdrop"
-            onClick={() => this.setState({ showSettings: false })}
-          >
-            <div className="settings_overlay" onClick={(event) => event.stopPropagation()}>
-              <div className="solve_modal_header">
-                <div>
-                  <div className="section_label">Settings</div>
-                  <div className="solve_modal_title">Settings</div>
-                </div>
-                <button
-                  type="button"
-                  className="solve_modal_close"
-                  aria-label="Close settings"
-                  onClick={() => this.setState({ showSettings: false })}
-                >
-                  ×
-                </button>
-              </div>
-              <Setting
-                embedded
-                cur_setting={this.state.parse_settings}
-                export_setting={this.handle_export_setting}
-                id={this.state.parse_settings["ID"]}
-                onManageCube={this.connectGanCubeDirect}
-                onDisconnectCube={this.handle_disconnect_cube}
-                onResetCube={this.handle_reset_cube}
-              />
-            </div>
-          </div>
+          <Dialog title="Settings" className="preferences_sheet" onClose={() => this.setState({ showSettings: false })}>
+            <Setting
+              embedded
+              cur_setting={this.state.parse_settings}
+              export_setting={this.handle_export_setting}
+              id={this.state.parse_settings["ID"]}
+              cubeConnected={Boolean(this.state.cube || this.state.gan)}
+              cubeName={this.state.cube && this.state.cube.deviceName}
+              connectionNotice={this.state.connectionNotice}
+              onManageCube={this.connectGanCubeDirect}
+              onDisconnectCube={this.handle_disconnect_cube}
+              onResetCube={this.handle_reset_cube}
+            />
+          </Dialog>
         ) : null}
 
         {this.state.memoAuditOpen ? (
@@ -9885,69 +9565,45 @@ class App extends React.Component {
         ) : null}
 
         {this.state.showLastSolveDetails ? (
-          <div
-            className="solve_modal_backdrop solve_modal_backdrop_top"
-              onClick={this.closeSolveDetailsModal}
-            >
-            <div className="solve_modal" onClick={(event) => event.stopPropagation()}>
-              <div className="solve_details_toolbar">
-                <span>Solve details</span>
-                <button type="button" className="dialog_close" aria-label="Close solve details" onClick={this.closeSolveDetailsModal}>×</button>
-              </div>
+          <Dialog title="Solve details" className="solve_details_sheet" onClose={this.closeSolveDetailsModal}>
+            <div className="solve_details_content">
               {selectedSolveDetailsData ? (
                 <React.Fragment>
                   {selectedSolveCommCardData ? (
-                    <div
-                      className={`solve_comm_overlay_card ${
-                        selectedSolveCommCardData.status === "mismatch"
-                          ? "solve_comm_overlay_card_warning"
-                          : ""
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        className="solve_comm_overlay_close"
-                        aria-label="Close comm card"
-                        onClick={this.closeSolveDetailsCommCard}
-                      >
-                        x
-                      </button>
+                    <Dialog title={`${this.formatPieceTypeLabel(selectedSolveCommCardData.pieceType)} ${selectedSolveCommCardData.label}`}
+                      className="comm_inspector" onClose={this.closeSolveDetailsCommCard}>
                       {this.state.solveCommEditorDraft && selectedSolveCommEntry ? (
                         <React.Fragment>
-                          <div className="alg_library_card_top">
-                            <strong>{selectedSolveCommCardData.label}</strong>
-                            <span>{this.formatPieceTypeLabel(selectedSolveCommCardData.pieceType)}</span>
-                          </div>
                           <div className="solve_comm_editor_grid">
                             <div className="solve_comm_editor_pair">
-                              <input
+                              <label className="library_edit_field"><span>Group</span><input
                                 type="text"
                                 className="settings_input alg_library_inline_input"
                                 placeholder="Category"
                                 defaultValue={this.state.solveCommEditorDraft.category || ""}
                                 onChange={(event) => this.updateSolveCommEditorDraftField("category", event.target.value)}
-                              />
-                              <input
+                              /></label>
+                              <label className="library_edit_field"><span>Memo word</span><input
                                 type="text"
                                 className="settings_input alg_library_inline_input"
                                 placeholder="Memo"
                                 defaultValue={this.state.solveCommEditorDraft.memoWord || ""}
                                 onChange={(event) => this.updateSolveCommEditorDraftField("memoWord", event.target.value)}
-                              />
+                              /></label>
                             </div>
-                            <textarea
+                            <label className="library_edit_field"><span>Notation or description</span><textarea
                               className="settings_textarea alg_library_inline_textarea"
                               placeholder="Description"
                               defaultValue={this.state.solveCommEditorDraft.description || ""}
                               onChange={(event) => this.updateSolveCommEditorDraftField("description", event.target.value)}
-                            />
-                            <textarea
+                            /></label>
+                            <label className="library_edit_field"><span>Algorithm</span><textarea
                               key={`solve-comm-alg-${this.state.solveCommEditorDraft.alg || ""}`}
                               className="settings_textarea alg_library_inline_textarea"
                               placeholder="Alg"
                               defaultValue={this.state.solveCommEditorDraft.alg || ""}
                               onChange={(event) => this.updateSolveCommEditorDraftField("alg", event.target.value)}
-                            />
+                            /></label>
                             {this.renderAlternateAlgsEditor({
                               draft: this.state.solveCommEditorDraft || {},
                               pieceType: selectedSolveCommEntry.piece_type,
@@ -9957,12 +9613,12 @@ class App extends React.Component {
                               onSelect: (alg) =>
                                 this.selectSolveCommAlternateAlg(alg, selectedSolveCommEntry.piece_type),
                             })}
-                            <textarea
+                            <label className="library_edit_field"><span>Notes</span><textarea
                               className="settings_textarea alg_library_inline_textarea solve_comm_editor_notes"
                               placeholder="Notes"
                               defaultValue={this.state.solveCommEditorDraft.notes || ""}
                               onChange={(event) => this.updateSolveCommEditorDraftField("notes", event.target.value)}
-                            />
+                            /></label>
                           </div>
                           <button
                             type="button"
@@ -9971,15 +9627,13 @@ class App extends React.Component {
                             onClick={this.saveSolveDetailsCommEditor}
                             disabled={this.state.solveCommEditorSaving}
                           >
-                            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="m5 13 4 4L19 7" />
-                            </svg>
+                            {this.state.solveCommEditorSaving ? "Saving…" : "Save changes"}
                           </button>
                         </React.Fragment>
                       ) : (
                         <React.Fragment>
                           {this.renderRecentCommCardContent({
-                            caseCode: selectedSolveCommCardData.label,
+                            showIdentity: false,
                             pieceType: selectedSolveCommCardData.pieceType,
                             category: selectedSolveCommCardData.category,
                             memoWord: selectedSolveCommCardData.memoWord || "--",
@@ -10007,15 +9661,12 @@ class App extends React.Component {
                               aria-label="Edit comm"
                               onClick={() => this.openSolveDetailsCommEditor(selectedSolveCommEntry)}
                             >
-                              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M12 20h9" />
-                                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                              </svg>
+                              Edit algorithm
                             </button>
                           ) : null}
                         </React.Fragment>
                       )}
-                    </div>
+                    </Dialog>
                   ) : null}
                   <div className="solve_details_header">
                     <div className="solve_details_header_left">
@@ -10051,257 +9702,169 @@ class App extends React.Component {
                       </div>
                     ))}
                   </div>
-                  <div className="solve_reconstruction_box">
-                    {selectedSolveDetailsData.edgeRows.length ? (
-                      <React.Fragment>
-                        <div className="reconstruction_phase_header">
-                          <div className="reconstruction_phase_title">Edges</div>
-                          <div className="reconstruction_timing_header">
-                            <span>Recog</span>
-                            <span>Exec</span>
+                  <div className="solve_review_columns">
+                    <div className="solve_reconstruction_box">
+                      {[
+                        ["Edges", selectedSolveDetailsData.edgeRows],
+                        ["Corners", selectedSolveDetailsData.cornerRows],
+                      ].map(([phase, rows]) => rows.length > 0 && (
+                        <section className="reconstruction_phase" key={phase} aria-label={phase}>
+                          <div className="reconstruction_phase_header">
+                            <div className="reconstruction_phase_title">{phase}</div>
+                            <div className="reconstruction_timing_header"><span>Recog</span><span>Exec</span></div>
                           </div>
-                        </div>
-                        {selectedSolveDetailsData.edgeRows.map((comm, index) => (
-                          (() => {
-                            const displayLabel = this.formatSolveDetailsCommLabel(comm);
+                          {rows.map((comm, index) => {
+                            const label = this.formatSolveDetailsCommLabel(comm);
+                            const inspectable = Boolean(this.getSolveDetailsCommLookup(comm));
+                            const Row = inspectable ? "button" : "div";
+                            const mismatch = this.state.solveDetailsCommStatusByKey[this.getSolveDetailsCommRowKey(comm)] === "mismatch";
                             return (
-                          <div
-                            key={`edge-${comm.comm_index || index}`}
-                            className={`reconstruction_row ${comm.phase === "unknown" ? "reconstruction_row_unknown" : ""}`}
-                          >
-                            <div className="reconstruction_identity">
-                              {comm.label ? (
-                                <button
-                                  type="button"
-                                  className={`reconstruction_comm_button reconstruction_comm_name ${
-                                    this.state.solveDetailsCommStatusByKey[this.getSolveDetailsCommRowKey(comm)] === "mismatch"
-                                      ? "reconstruction_comm_button_warning"
-                                      : ""
-                                  }`}
-                                  onClick={() => this.openSolveDetailsCommCard(comm)}
-                                >
-                                  <span className="reconstruction_comm_label">
-                                    <span>{displayLabel.primary}</span>
-                                    {displayLabel.secondary ? (
-                                      <span className="reconstruction_comm_label_sub">{displayLabel.secondary}</span>
-                                    ) : null}
-                                  </span>
-                                </button>
-                              ) : (
-                                <span className="reconstruction_comm_label">--</span>
-                              )}
-                              <span className="reconstruction_row_main">
-                                {this.formatReconstructionAlg(comm) || "--"}
-                              </span>
-                            </div>
-                            <div className="reconstruction_timing_grid">
-                              <div className="reconstruction_timing_cell">
-                                <strong className="reconstruction_recog_time">
-                                  {this.formatCommTimingValue(comm.recogDuration)}
-                                </strong>
-                              </div>
-                              <div className="reconstruction_timing_cell">
-                                <strong>{this.formatCommTimingValue(comm.execDuration)}</strong>
-                              </div>
-                            </div>
-                          </div>
+                              <Row key={`${phase}-${comm.comm_index || index}`} className="reconstruction_row"
+                                {...(inspectable ? { type: "button", onClick: () => this.openSolveDetailsCommCard(comm), "aria-haspopup": "dialog" } : {})}>
+                                <span className={`reconstruction_comm_label${mismatch ? " reconstruction_comm_mismatch" : ""}`}>
+                                  {label.primary}{label.secondary && <span className="reconstruction_comm_label_sub">{label.secondary}</span>}
+                                </span>
+                                <span className="reconstruction_row_main">{this.formatReconstructionAlg(comm) || "--"}</span>
+                                <span className="row_recog">{this.formatCommTimingValue(comm.recogDuration)}</span>
+                                <span className="row_exec">{this.formatCommTimingValue(comm.execDuration)}</span>
+                              </Row>
                             );
-                          })()
-                        ))}
-                      </React.Fragment>
-                    ) : null}
-                    {selectedSolveDetailsData.cornerRows.length ? (
-                      <React.Fragment>
-                        <div className="reconstruction_phase_header">
-                          <div className="reconstruction_phase_title">
-                            Corners
-                            {Number.isFinite(selectedSolveDetailsData.transitionSeconds) ? (
-                              <span className="reconstruction_phase_detail">
-                                {" "}
-                                ({this.formatInlineDuration(selectedSolveDetailsData.transitionSeconds)} transition)
-                              </span>
-                            ) : null}
-                          </div>
-                        </div>
-                        {selectedSolveDetailsData.cornerRows.map((comm, index) => (
-                          (() => {
-                            const displayLabel = this.formatSolveDetailsCommLabel(comm);
-                            return (
-                          <div
-                            key={`corner-${comm.comm_index || index}`}
-                            className={`reconstruction_row ${comm.phase === "unknown" ? "reconstruction_row_unknown" : ""}`}
-                          >
-                            <div className="reconstruction_identity">
-                              {comm.label ? (
-                                <button
-                                  type="button"
-                                  className={`reconstruction_comm_button reconstruction_comm_name ${
-                                    this.state.solveDetailsCommStatusByKey[this.getSolveDetailsCommRowKey(comm)] === "mismatch"
-                                      ? "reconstruction_comm_button_warning"
-                                      : ""
-                                  }`}
-                                  onClick={() => this.openSolveDetailsCommCard(comm)}
-                                >
-                                  <span className="reconstruction_comm_label">
-                                    <span>{displayLabel.primary}</span>
-                                    {displayLabel.secondary ? (
-                                      <span className="reconstruction_comm_label_sub">{displayLabel.secondary}</span>
-                                    ) : null}
-                                  </span>
-                                </button>
-                              ) : (
-                                <span className="reconstruction_comm_label">--</span>
-                              )}
-                              <span className="reconstruction_row_main">
-                                {this.formatReconstructionAlg(comm) || "--"}
-                              </span>
-                            </div>
-                            <div className="reconstruction_timing_grid">
-                              <div className="reconstruction_timing_cell">
-                                <strong className="reconstruction_recog_time">
-                                  {this.formatCommTimingValue(comm.recogDuration)}
-                                </strong>
-                              </div>
-                              <div className="reconstruction_timing_cell">
-                                <strong>{this.formatCommTimingValue(comm.execDuration)}</strong>
-                              </div>
-                            </div>
-                          </div>
-                            );
-                          })()
-                        ))}
-                      </React.Fragment>
-                    ) : null}
-                    {!selectedSolveDetailsData.edgeRows.length &&
-                    !selectedSolveDetailsData.cornerRows.length ? (
-                      <div className="empty_chart_state">No comm reconstruction available yet.</div>
-                    ) : null}
-                  </div>
-                  {selectedSolveMemoData ? (
-                    <div className="solve_details_memo_box">
-                      <div className="reconstruction_phase_title">Memo</div>
-                      <div className="solve_details_memo_line">
-                        <span>Corners:</span>
-                        <strong>{selectedSolveMemoData.corners}</strong>
-                      </div>
-                      <div className="solve_details_memo_line">
-                        <span>Edges:</span>
-                        <strong>{selectedSolveMemoData.edges}</strong>
-                      </div>
-                    </div>
-                  ) : null}
-                  {this.state.solveRecommendationLoading || this.state.solveRecommendation || this.state.solveRecommendationError ? (
-                    <div className="solve_recommendation_box">
-                      <div className="reconstruction_phase_title">Recommended Solve</div>
-                      {this.state.solveRecommendationLoading ? (
-                        <div className="solve_recommendation_status">Building recommendation...</div>
-                      ) : this.state.solveRecommendationError ? (
-                        <div className="solve_recommendation_status solve_recommendation_error">
-                          {this.state.solveRecommendationError}
-                        </div>
-                      ) : this.state.solveRecommendation ? (
-                        (() => {
-                          const recommendation = this.state.solveRecommendation;
-                          const formatItems = (items) => Array.isArray(items) && items.length ? items.join(", ") : "--";
-                          const renderTargetPairs = (pieceType, pairTargets, fallbackPairs) => {
-                            if (!Array.isArray(pairTargets) || !pairTargets.length) {
-                              return <strong>{formatItems(fallbackPairs)}</strong>;
-                            }
-
-                            return (
-                              <strong className="solve_recommendation_targets">
-                                {pairTargets.map((pair, pairIndex) => (
-                                  <span
-                                    key={`${pieceType}-recommendation-pair-${pairIndex}`}
-                                    className="solve_recommendation_pair"
-                                  >
-                                    {pair.map((target, targetIndex) =>
-                                      target.isCycleBreak ? (
-                                        <select
-                                          key={`${pieceType}-cycle-break-${target.cycleBreakIndex}`}
-                                          className="solve_recommendation_cycle_break"
-                                          value={target.sticker}
-                                          aria-label={`Change ${pieceType} cycle break ${target.letter}`}
-                                          title="Cycle break — tap to change it"
-                                          onChange={(event) =>
-                                            this.handleSolveRecommendationCycleBreakChange(
-                                              pieceType,
-                                              target.cycleBreakIndex,
-                                              event.target.value
-                                            )
-                                          }
-                                        >
-                                          {(Array.isArray(target.choices) ? target.choices : []).map((choice) => (
-                                            <option
-                                              key={`${pieceType}-${target.cycleBreakIndex}-${choice.sticker}`}
-                                              value={choice.sticker}
-                                            >
-                                              {choice.letter}
-                                            </option>
-                                          ))}
-                                        </select>
-                                      ) : (
-                                        <span
-                                          key={`${pieceType}-target-${pairIndex}-${targetIndex}`}
-                                          className="solve_recommendation_target"
-                                        >
-                                          {target.letter}
-                                        </span>
-                                      )
-                                    )}
-                                  </span>
-                                ))}
-                              </strong>
-                            );
-                          };
-                          const hasCycleBreaks = Boolean(
-                            recommendation.cycleBreakDetails &&
-                            ((recommendation.cycleBreakDetails.edges || []).length ||
-                              (recommendation.cycleBreakDetails.corners || []).length)
-                          );
-                          return (
-                            <div className="solve_recommendation_grid">
-                              {hasCycleBreaks ? (
-                                <div className="solve_recommendation_hint">
-                                  Highlighted letters are cycle breaks. Tap one to use the target you actually chose.
-                                </div>
-                              ) : null}
-                              <div className="solve_recommendation_line">
-                                <span>Edges</span>
-                                {renderTargetPairs("edges", recommendation.edgePairTargets, recommendation.edgePairs)}
-                              </div>
-                              <div className="solve_recommendation_line">
-                                <span>Flips</span>
-                                <strong>{formatItems(recommendation.flips)}</strong>
-                              </div>
-                              <div className="solve_recommendation_line">
-                                <span>Corners</span>
-                                {renderTargetPairs("corners", recommendation.cornerPairTargets, recommendation.cornerPairs)}
-                              </div>
-                              <div className="solve_recommendation_line">
-                                <span>Twists</span>
-                                <strong>{formatItems(recommendation.twists)}</strong>
-                              </div>
-                              <div className="solve_recommendation_line">
-                                <span>Parity</span>
-                                <strong>{recommendation.parity ? recommendation.parity.label : "--"}</strong>
-                              </div>
-                              {recommendation.solved === false ? (
-                                <div className="solve_recommendation_note solve_recommendation_error">
-                                  The recommendation could not finish tracing every piece.
-                                </div>
-                              ) : null}
-                              {(recommendation.notes || []).map((note, index) => (
-                                <div key={`recommendation-note-${index}`} className="solve_recommendation_note">
-                                  {note}
-                                </div>
-                              ))}
-                            </div>
-                          );
-                        })()
+                          })}
+                        </section>
+                      ))}
+                      {!selectedSolveDetailsData.edgeRows.length &&
+                      !selectedSolveDetailsData.cornerRows.length ? (
+                        <div className="empty_chart_state">No comm reconstruction available yet.</div>
                       ) : null}
                     </div>
-                  ) : null}
+                    <div className="solve_memo_column">
+                      {selectedSolveMemoData ? (
+                        <div className="solve_details_memo_box">
+                          <div className="reconstruction_phase_title">Reconstructed memo</div>
+                          <div className="solve_details_memo_line">
+                            <span>Edges:</span>
+                            <strong>{selectedSolveMemoData.edges}</strong>
+                          </div>
+                          <div className="solve_details_memo_line">
+                            <span>Corners:</span>
+                            <strong>{selectedSolveMemoData.corners}</strong>
+                          </div>
+                        </div>
+                      ) : null}
+                      {this.state.solveRecommendationLoading || this.state.solveRecommendation || this.state.solveRecommendationError ? (
+                        <div className="solve_recommendation_box">
+                          <div className="reconstruction_phase_title">Recommended Solve</div>
+                          {this.state.solveRecommendationLoading ? (
+                            <div className="solve_recommendation_status">Building recommendation...</div>
+                          ) : this.state.solveRecommendationError ? (
+                            <div className="solve_recommendation_status solve_recommendation_error">
+                              {this.state.solveRecommendationError}
+                            </div>
+                          ) : this.state.solveRecommendation ? (
+                            (() => {
+                              const recommendation = this.state.solveRecommendation;
+                              const formatItems = (items) => Array.isArray(items) && items.length ? items.join(", ") : "--";
+                              const renderTargetPairs = (pieceType, pairTargets, fallbackPairs) => {
+                                if (!Array.isArray(pairTargets) || !pairTargets.length) {
+                                  return <strong>{formatItems(fallbackPairs)}</strong>;
+                                }
+
+                                return (
+                                  <strong className="solve_recommendation_targets">
+                                    {pairTargets.map((pair, pairIndex) => (
+                                      <span
+                                        key={`${pieceType}-recommendation-pair-${pairIndex}`}
+                                        className="solve_recommendation_pair"
+                                      >
+                                        {pair.map((target, targetIndex) =>
+                                          target.isCycleBreak ? (
+                                            <select
+                                              key={`${pieceType}-cycle-break-${target.cycleBreakIndex}`}
+                                              className="solve_recommendation_cycle_break"
+                                              value={target.sticker}
+                                              aria-label={`Change ${pieceType} cycle break ${target.letter}`}
+                                              title="Cycle break — tap to change it"
+                                              onChange={(event) =>
+                                                this.handleSolveRecommendationCycleBreakChange(
+                                                  pieceType,
+                                                  target.cycleBreakIndex,
+                                                  event.target.value
+                                                )
+                                              }
+                                            >
+                                              {(Array.isArray(target.choices) ? target.choices : []).map((choice) => (
+                                                <option
+                                                  key={`${pieceType}-${target.cycleBreakIndex}-${choice.sticker}`}
+                                                  value={choice.sticker}
+                                                >
+                                                  {choice.letter}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          ) : (
+                                            <span
+                                              key={`${pieceType}-target-${pairIndex}-${targetIndex}`}
+                                              className="solve_recommendation_target"
+                                            >
+                                              {target.letter}
+                                            </span>
+                                          )
+                                        )}
+                                      </span>
+                                    ))}
+                                  </strong>
+                                );
+                              };
+                              const hasCycleBreaks = Boolean(
+                                recommendation.cycleBreakDetails &&
+                                ((recommendation.cycleBreakDetails.edges || []).length ||
+                                  (recommendation.cycleBreakDetails.corners || []).length)
+                              );
+                              return (
+                                <div className="solve_recommendation_grid">
+                                  {hasCycleBreaks ? (
+                                    <div className="solve_recommendation_hint">
+                                      Highlighted letters are cycle breaks. Tap one to use the target you actually chose.
+                                    </div>
+                                  ) : null}
+                                  <div className="solve_recommendation_line">
+                                    <span>Edges</span>
+                                    {renderTargetPairs("edges", recommendation.edgePairTargets, recommendation.edgePairs)}
+                                  </div>
+                                  <div className="solve_recommendation_line">
+                                    <span>Flips</span>
+                                    <strong>{formatItems(recommendation.flips)}</strong>
+                                  </div>
+                                  <div className="solve_recommendation_line">
+                                    <span>Corners</span>
+                                    {renderTargetPairs("corners", recommendation.cornerPairTargets, recommendation.cornerPairs)}
+                                  </div>
+                                  <div className="solve_recommendation_line">
+                                    <span>Twists</span>
+                                    <strong>{formatItems(recommendation.twists)}</strong>
+                                  </div>
+                                  <div className="solve_recommendation_line">
+                                    <span>Parity</span>
+                                    <strong>{recommendation.parity ? recommendation.parity.label : "--"}</strong>
+                                  </div>
+                                  {recommendation.solved === false ? (
+                                    <div className="solve_recommendation_note solve_recommendation_error">
+                                      The recommendation could not finish tracing every piece.
+                                    </div>
+                                  ) : null}
+                                  {(recommendation.notes || []).map((note, index) => (
+                                    <div key={`recommendation-note-${index}`} className="solve_recommendation_note">
+                                      {note}
+                                    </div>
+                                  ))}
+                                </div>
+                              );
+                            })()
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
                   <div className="solve_details_footer">
                     <button
                       type="button"
@@ -10314,7 +9877,7 @@ class App extends React.Component {
                 </React.Fragment>
               ) : null}
             </div>
-          </div>
+          </Dialog>
         ) : null}
         {this.state.libraryFilterDialog ? (
           <Dialog title={this.state.libraryFilterDialog === "save" ? "Save library filters" : "Saved filters"}

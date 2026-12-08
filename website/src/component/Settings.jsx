@@ -6,6 +6,17 @@ import SettingGeneral from "./SettingsGeneral";
 import SettingLetterScheme from "./SettingLetterScheme";
 import Collapse from "react-bootstrap/Collapse";
 
+const CORNER_BUFFERS = "UFR UBL UBR UFL LBU LFU LFD LDB FUL FUR FRD FDL RFU RBU RBD RFD BUR BUL BLD BRD DFL DFR DBR DBL".split(" ");
+const EDGE_BUFFERS = "UF UB UR UL LU LF LD LB FU FR FD FL RU RB RD RF BU BL BD BR DF DR DB DL".split(" ");
+const ORIENTATIONS = [
+  "white-green", "white-blue", "white-orange", "white-red",
+  "green-white", "green-yellow", "green-orange", "green-red",
+  "yellow-green", "yellow-blue", "yellow-orange", "yellow-red",
+  "blue-white", "blue-yellow", "blue-orange", "blue-red",
+  "orange-white", "orange-green", "orange-yellow", "orange-blue",
+  "red-white", "red-green", "red-yellow", "red-blue",
+];
+
 class Setting extends React.Component {
   constructor(props) {
     super(props);
@@ -187,149 +198,47 @@ class Setting extends React.Component {
     return letter_pair_dict;
   };
   render_embedded_settings = () => {
+    const connected = this.props.cubeConnected;
     return (
-      <div className="settings_screen">
-        <div className="settings_section">
-          <div className="settings_section_label">Connectivity</div>
-          <div className="settings_card settings_card_connection">
-            <div className="settings_connection_icon">B</div>
-            <div className="settings_connection_text">
-              <div className="settings_card_title">GAN i3 Smart Cube</div>
-              <div className="settings_card_subtitle">
-                {this.props.cur_setting["SMART_CUBE"] ? "Connected" : "Ready to connect"}
-              </div>
+      <div className="preferences_groups">
+        <section aria-labelledby="cube-group">
+          <h3 id="cube-group">Connection</h3>
+          <div className="cube_connection_row">
+            <div className="cube_connection_name">
+              <strong>{this.props.cubeName || "GAN smart cube"}</strong>
+              <span>{connected ? "Connected" : "Disconnected"}</span>
             </div>
-            <div className="settings_action_row">
-              <button
-                type="button"
-                className="settings_inline_action"
-                onClick={
-                  this.props.cur_setting["SMART_CUBE"]
-                    ? this.props.onDisconnectCube
-                    : this.props.onManageCube
-                }
-              >
-                {this.props.cur_setting["SMART_CUBE"] ? "Disconnect" : "Connect"}
-              </button>
-              <button
-                type="button"
-                className="settings_inline_action settings_inline_action_secondary"
-                onClick={() => this.props.onResetCube()}
-              >
-                Reset Cube
-              </button>
-            </div>
+            <button type="button" className="cube_connect_action" onClick={connected ? this.props.onDisconnectCube : this.props.onManageCube}>
+              {connected ? "Disconnect" : "Connect"}
+            </button>
           </div>
-        </div>
+          {this.props.connectionNotice && <p className="cube_connection_notice" role="status">{this.props.connectionNotice}</p>}
+          <button type="button" className="cube_reset_action" onClick={() => this.props.onResetCube()}>Reset cube</button>
+        </section>
 
-        <div className="settings_section">
-          <div className="settings_section_label">Buffers</div>
-          <div className="settings_buffer_grid">
-            <label className="settings_compact_card">
-              <span className="settings_compact_label">Corner</span>
-              <select
-                className="settings_compact_select"
-                value={this.state.corner_buffer}
-                onChange={this.handle_corner_buffer}
-              >
-                <option value="UFR">UFR</option>
-                <option value="UBL">UBL</option>
-                <option value="UBR">UBR</option>
-                <option value="UFL">UFL</option>
-                <option value="LBU">LBU</option>
-                <option value="LFU">LFU</option>
-                <option value="LFD">LFD</option>
-                <option value="LDB">LDB</option>
-                <option value="FUL">FUL</option>
-                <option value="FUR">FUR</option>
-                <option value="FRD">FRD</option>
-                <option value="FDL">FDL</option>
-                <option value="RFU">RFU</option>
-                <option value="RBU">RBU</option>
-                <option value="RBD">RBD</option>
-                <option value="RFD">RFD</option>
-                <option value="BUR">BUR</option>
-                <option value="BUL">BUL</option>
-                <option value="BLD">BLD</option>
-                <option value="BRD">BRD</option>
-                <option value="DFL">DFL</option>
-                <option value="DFR">DFR</option>
-                <option value="DBR">DBR</option>
-                <option value="DBL">DBL</option>
-              </select>
-            </label>
-            <label className="settings_compact_card">
-              <span className="settings_compact_label">Edge</span>
-              <select
-                className="settings_compact_select"
-                value={this.state.edge_buffer}
-                onChange={this.handle_edge_buffer}
-              >
-                <option value="UF">UF</option>
-                <option value="UB">UB</option>
-                <option value="UR">UR</option>
-                <option value="UL">UL</option>
-                <option value="LU">LU</option>
-                <option value="LF">LF</option>
-                <option value="LD">LD</option>
-                <option value="LB">LB</option>
-                <option value="FU">FU</option>
-                <option value="FR">FR</option>
-                <option value="FD">FD</option>
-                <option value="FL">FL</option>
-                <option value="RU">RU</option>
-                <option value="RB">RB</option>
-                <option value="RD">RD</option>
-                <option value="RF">RF</option>
-                <option value="BU">BU</option>
-                <option value="BL">BL</option>
-                <option value="BD">BD</option>
-                <option value="BR">BR</option>
-                <option value="DF">DF</option>
-                <option value="DR">DR</option>
-                <option value="DB">DB</option>
-                <option value="DL">DL</option>
-              </select>
-            </label>
-          </div>
-        </div>
-
-        <div className="settings_section">
-          <div className="settings_section_label">Global Orientation</div>
-          <label className="settings_list_card settings_orientation_card">
-            <span className="settings_list_title">Top / Front</span>
-            <select
-              className="settings_inline_select"
-              value={this.state.cube_oreintation}
-              onChange={this.handle_cube_oreintation}
-            >
-              <option value="white-green">White-Green</option>
-              <option value="white-blue">White-Blue</option>
-              <option value="white-orange">White-Orange</option>
-              <option value="white-red">White-Red</option>
-              <option value="green-white">Green-White</option>
-              <option value="green-yellow">Green-Yellow</option>
-              <option value="green-orange">Green-Orange</option>
-              <option value="green-red">Green-Red</option>
-              <option value="yellow-green">Yellow-Green</option>
-              <option value="yellow-blue">Yellow-Blue</option>
-              <option value="yellow-orange">Yellow-Orange</option>
-              <option value="yellow-red">Yellow-Red</option>
-              <option value="blue-white">Blue-White</option>
-              <option value="blue-yellow">Blue-Yellow</option>
-              <option value="blue-orange">Blue-Orange</option>
-              <option value="blue-red">Blue-Red</option>
-              <option value="orange-white">Orange-White</option>
-              <option value="orange-green">Orange-Green</option>
-              <option value="orange-yellow">Orange-Yellow</option>
-              <option value="orange-blue">Orange-Blue</option>
-              <option value="red-white">Red-White</option>
-              <option value="red-green">Red-Green</option>
-              <option value="red-yellow">Red-Yellow</option>
-              <option value="red-blue">Red-Blue</option>
+        <section aria-labelledby="cube-setup">
+          <h3 id="cube-setup">Cube setup</h3>
+          <label className="preference_row">
+            <span>Corner buffer</span>
+            <select value={this.state.corner_buffer} onChange={this.handle_corner_buffer}>
+              {CORNER_BUFFERS.map((buffer) => <option key={buffer} value={buffer}>{buffer}</option>)}
             </select>
           </label>
-        </div>
+          <label className="preference_row">
+            <span>Edge buffer</span>
+            <select value={this.state.edge_buffer} onChange={this.handle_edge_buffer}>
+              {EDGE_BUFFERS.map((buffer) => <option key={buffer} value={buffer}>{buffer}</option>)}
+            </select>
+          </label>
+          <label className="preference_row">
+            <span>Top / front</span>
+            <select value={this.state.cube_oreintation} onChange={this.handle_cube_oreintation}>
+              {ORIENTATIONS.map((orientation) => (
+                <option key={orientation} value={orientation}>{orientation.replace("-", " / ")}</option>
+              ))}
+            </select>
+          </label>
+        </section>
       </div>
     );
   };
@@ -373,7 +282,7 @@ class Setting extends React.Component {
     );
 
     if (showEmbedded) {
-      return <div className="settings_embedded_shell">{this.render_embedded_settings()}</div>;
+      return this.render_embedded_settings();
     }
 
     return (

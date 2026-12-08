@@ -5,6 +5,7 @@ import 'bootstrap/dist/css/bootstrap.min.css';
 import "./App.css"
 import "./theme.css"
 import App from './App'
+import "./solve.css"
 import * as serviceWorkerRegistration from "./serviceWorkerRegistration";
 ReactDOM.render(<App />, document.getElementById('root'));
 serviceWorkerRegistration.register();

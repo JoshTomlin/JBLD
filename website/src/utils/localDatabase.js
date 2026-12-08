@@ -11,7 +11,7 @@ const DATABASE_PATH = "idb://jbld-local-db";
 const SCHEMA_VERSION = 8;
 const LOCAL_APP_META_KEY = "jbld-local-app-meta";
 const LOCAL_ALG_LIBRARY_KEY = "jbld-local-alg-library";
-const DEFAULT_ALG_LAST_SEEN_AT = "2026-01-01T00:00:00.000Z";
+export const DEFAULT_ALG_LAST_SEEN_AT = "2026-01-01T00:00:00.000Z";
 
 let dbPromise = null;
 let migrationPromise = null;

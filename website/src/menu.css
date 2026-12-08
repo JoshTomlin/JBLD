@@ -1,0 +1,254 @@
+/* Utility panels use the same reading order and controls as the rest of the app. */
+.app_dialog.navigation_drawer,
+.app_dialog.preferences_sheet {
+  color-scheme: dark;
+  background: var(--bg-soft);
+  font-family: inherit;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  overscroll-behavior: contain;
+}
+
+.navigation_drawer .dialog_heading,
+.preferences_sheet .dialog_heading {
+  position: sticky;
+  top: 0;
+  background: var(--bg-soft);
+  z-index: 1;
+  margin: 0;
+  padding: 6px 0;
+}
+
+.navigation_drawer .dialog_heading h2,
+.preferences_sheet .dialog_heading h2 {
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -.035em;
+}
+
+.app_dialog.navigation_drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  margin: 0;
+  width: min(84vw, 320px);
+  height: 100%;
+  height: 100dvh;
+  max-height: 100%;
+  max-height: 100dvh;
+  max-width: none;
+  padding: env(safe-area-inset-top, 0px) 20px max(12px, env(safe-area-inset-bottom, 0px)) max(22px, env(safe-area-inset-left, 0px));
+  border: 0;
+  border-inline-end: 1px solid var(--line);
+  border-radius: 0;
+  animation: menu-drawer-in 160ms ease-out;
+}
+
+.navigation_drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer_destinations,
+.drawer_utilities,
+.backup_rows {
+  display: grid;
+  flex-shrink: 0;
+}
+
+.drawer_destinations {
+  margin-top: 10px;
+  padding-bottom: 12px;
+}
+
+.drawer_destinations button,
+.drawer_utilities button,
+.backup_rows button,
+.cube_reset_action {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 4px 0;
+  min-height: 44px;
+  background: transparent;
+  border: 0;
+  color: var(--text-soft);
+  text-align: start;
+  line-height: 1.3;
+}
+
+.drawer_destinations button {
+  justify-content: space-between;
+  min-height: 48px;
+  color: var(--text);
+  font-size: 20px;
+  letter-spacing: -.025em;
+  font-weight: 500;
+}
+
+.drawer_destinations [aria-current="page"] {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.drawer_destinations [aria-current="page"]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 15px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.drawer_utilities {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.drawer_utilities button,
+.backup_rows button {
+  font-size: 15px;
+}
+
+.drawer_version {
+  margin: auto 0 0;
+  padding: 10px 0 4px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.app_dialog.preferences_sheet {
+  width: min(440px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100% - 32px);
+  max-height: calc(100dvh - 32px);
+  border-color: var(--line-strong);
+  padding: 0 24px 20px;
+}
+
+.preferences_sheet .dialog_heading {
+  border-bottom: 1px solid var(--line);
+}
+
+.preferences_groups section {
+  padding-top: 20px;
+}
+
+.preferences_groups h3 {
+  margin: 0 0 5px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cube_connection_row,
+.preference_row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  min-height: 47px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.cube_connection_name {
+  min-width: 0;
+}
+
+.cube_connection_name strong,
+.cube_connection_name span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.cube_connection_name strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.cube_connection_name span {
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.cube_connect_action {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent);
+}
+
+.cube_connection_notice {
+  margin: 6px 0 0;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.cube_reset_action {
+  width: auto;
+  color: var(--text-dim);
+  font-size: 14px;
+}
+
+.preference_row + .preference_row {
+  border-top: 1px solid var(--line);
+}
+
+.preference_row select {
+  appearance: auto;
+  max-width: 56%;
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  color: var(--text-soft);
+  background-color: transparent;
+  font: inherit;
+  text-align: end;
+  cursor: pointer;
+}
+
+.preference_row option {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.backup_rows button {
+  min-height: 48px;
+}
+
+.backup_rows button + button {
+  border-top: 1px solid var(--line);
+}
+
+.backup_rows .backup_reset {
+  color: var(--danger);
+}
+
+@media (hover: hover) {
+  .drawer_destinations button:hover,
+  .drawer_utilities button:hover,
+  .backup_rows button:hover,
+  .cube_reset_action:hover {
+    color: var(--accent);
+  }
+
+  .backup_rows .backup_reset:hover {
+    color: var(--danger);
+    text-decoration: underline;
+  }
+}
+
+@media (max-width: 520px) {
+  .app_dialog.preferences_sheet {
+    width: 100%;
+    max-height: calc(100% - 12px);
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top, 0px)));
+    margin: auto 0 0;
+    border-width: 1px 0 0;
+    border-radius: 16px 16px 0 0;
+    padding: 0 max(20px, env(safe-area-inset-right, 0px)) max(14px, env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px));
+  }
+}

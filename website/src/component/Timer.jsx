@@ -16,11 +16,20 @@ class Timer extends React.Component {
       pressKeyTimeCount: null,
     };
     this.holdTimeout = null;
+    this.pointerHold = null;
   }
 
   componentDidMount() {
     this.syncDisplayTimeFromProps(this.props.displayTimeMs);
+    window.addEventListener("keydown", this.handlePageKeyDown);
   }
+
+  handlePageKeyDown = (event) => {
+    if (event.target === document.body && event.key === " " && !document.querySelector("dialog[open]")) {
+      document.getElementById("timer_element_2").focus({ preventScroll: true });
+      this.handle_key_press_down(event);
+    }
+  };
 
   componentDidUpdate(prevProps) {
     if (prevProps.displayTimeMs !== this.props.displayTimeMs && !this.state.running) {
@@ -28,22 +37,10 @@ class Timer extends React.Component {
     }
   }
 
-  formatTime = (val, ...rest) => {
-    let value = val.toString();
-    if (value.length < 2) {
-      value = "0" + value;
-    }
-
-    if (rest[0] === "ms" && value.length === 3) {
-      value = value.slice(0, 2);
-    }
-    return value;
-  };
-
   formatDisplayTime = () => {
     const minutes = this.state.currentTimeMin;
-    const seconds = this.formatTime(this.state.currentTimeSec);
-    const hundredths = this.formatTime(this.state.currentTimeMs, "ms");
+    const seconds = String(this.state.currentTimeSec).padStart(2, "0");
+    const hundredths = String(Math.floor(this.state.currentTimeMs / 10)).padStart(2, "0");
 
     if (minutes > 0) {
       return `${minutes}:${seconds}.${hundredths}`;
@@ -101,6 +98,7 @@ class Timer extends React.Component {
   };
 
   componentWillUnmount() {
+    window.removeEventListener("keydown", this.handlePageKeyDown);
     if (this.holdTimeout) {
       clearTimeout(this.holdTimeout);
       this.holdTimeout = null;
@@ -132,16 +130,39 @@ class Timer extends React.Component {
     this.setState({ ready_state: "", pressKeyTimeCount: null });
   };
 
-  handle_touch_press_up = (event) => {
-    if (event && typeof event.preventDefault === "function") {
-      event.preventDefault();
-    }
+  handlePointerDown = (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
     if (this.state.running) {
+      if (this.canStop()) {
+        this.stop();
+        this.props.onStop(this.state.update_ref);
+      }
       return;
     }
 
+    this.pointerHold = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    this.startHold();
+  };
+
+  cancelPointerHold = (event) => {
+    if (this.pointerHold && this.pointerHold.id === event.pointerId) {
+      this.pointerHold = null;
+      this.cancelHold();
+    }
+  };
+
+  handlePointerMove = (event) => {
+    const hold = this.pointerHold;
+    if (hold && hold.id === event.pointerId && Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 8) {
+      this.cancelPointerHold(event);
+    }
+  };
+
+  handlePointerUp = (event) => {
+    if (!this.pointerHold || this.pointerHold.id !== event.pointerId) return;
     const canStart = this.state.ready_state === "text-success";
-    this.cancelHold();
+    this.cancelPointerHold(event);
     if (canStart) {
       this.reset();
       this.start();
@@ -149,24 +170,8 @@ class Timer extends React.Component {
     }
   };
 
-  handle_touch_press_down = (event) => {
-    if (event && typeof event.preventDefault === "function") {
-      event.preventDefault();
-    }
-    if (this.state.running) {
-      if (!this.canStop()) {
-        return;
-      }
-      this.cancelHold();
-      this.stop();
-      this.props.onStop(this.state.update_ref);
-      return;
-    }
-
-    this.startHold();
-  };
   handle_key_press_up = (event) => {
-    if (event.key !== " ") {
+    if (event.key !== " " && event.key !== "Enter") {
       return;
     }
 
@@ -183,7 +188,7 @@ class Timer extends React.Component {
     }
   };
   handle_key_press_down = (event) => {
-    if (event.key !== " ") {
+    if (event.key !== " " && event.key !== "Enter") {
       return;
     }
 
@@ -204,59 +209,30 @@ class Timer extends React.Component {
     }
   };
 
-  handle_mouse_up = (event) => {
-    if (event.button !== 0 || this.state.running) {
-      return;
-    }
-
-    const canStart = this.state.ready_state === "text-success";
-    this.cancelHold();
-    if (canStart) {
-      this.reset();
-      this.start();
-      this.props.onStart(Date.now());
-    }
-  };
-
-  handle_mouse_down = (event) => {
-    if (event.button !== 0) {
-      return;
-    }
-
-    event.preventDefault();
-
-    if (this.state.running) {
-      if (!this.canStop()) {
-        return;
-      }
-      this.cancelHold();
-      this.stop();
-      this.props.onStop(this.state.update_ref);
-      return;
-    }
-
-    this.startHold();
-  };
-
-  // componentDidUpdate() {
-  // document.getElementById('timer_element_2').focus();
-  // }
   render() {
+    const canConnect = this.props.onConnect && this.props.solve_status === "Connect Cube" &&
+      !this.state.running && !this.state.ready_state;
     return (
-      <div
-        id="timer_element_2"
-        className="timer_surface"
-        tabIndex="0"
-        onKeyUp={this.handle_key_press_up}
-        onKeyDown={this.handle_key_press_down}
-        onTouchStart={this.handle_touch_press_down}
-        onTouchEnd={this.handle_touch_press_up}
-        onMouseDown={this.handle_mouse_down}
-        onMouseUp={this.handle_mouse_up}
-        onContextMenu={(event) => event.preventDefault()}
-      >
+      <div className="timer_surface">
+        <div
+          id="timer_element_2"
+          className="timer_gesture_area"
+          role="button"
+          aria-label={this.state.running ? "Stop timer" : "Hold to start timer"}
+          tabIndex="0"
+          onKeyUp={this.handle_key_press_up}
+          onKeyDown={this.handle_key_press_down}
+          onPointerDown={this.handlePointerDown}
+          onPointerMove={this.handlePointerMove}
+          onPointerUp={this.handlePointerUp}
+          onPointerCancel={this.cancelPointerHold}
+          onLostPointerCapture={this.cancelPointerHold}
+          onContextMenu={(event) => event.preventDefault()}
+        />
         <div className={`timer_status_wrap ${this.state.ready_state}`}>
-          <div className="solve_status">
+          {canConnect ? (
+            <button type="button" className="timer_connect" onClick={this.props.onConnect}>Connect cube</button>
+          ) : <div className="solve_status">
             {this.state.running
               ? "Tap to stop"
               : this.state.ready_state === "text-success"
@@ -264,7 +240,7 @@ class Timer extends React.Component {
               : this.state.ready_state === "text-info"
               ? "Hold..."
               : this.props.solve_status}
-          </div>
+          </div>}
         </div>
         <div className="timer_on_screen">
           {this.formatDisplayTime()}

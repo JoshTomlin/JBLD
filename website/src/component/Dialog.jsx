@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
-export default function Dialog({ title, onClose, children }) {
+export default function Dialog({ title, onClose, children, className = "" }) {
   const ref = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -17,9 +17,13 @@ export default function Dialog({ title, onClose, children }) {
   return createPortal(
     <dialog
       ref={ref}
-      className="app_dialog"
+      className={`app_dialog ${className}`.trim()}
       aria-label={title}
-      onCancel={(event) => { event.preventDefault(); closeRef.current(); }}
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+      }}
       onClick={(event) => {
         if (event.target !== ref.current) return;
         const bounds = ref.current.getBoundingClientRect();

@@ -567,7 +567,7 @@ textarea {
   gap: 4px;
 }
 
-.nav_item_active {
+.nav_item[aria-current="page"] {
   color: var(--accent);
 }
 
