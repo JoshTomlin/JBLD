@@ -13,11 +13,13 @@ import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import DrillTargets from "./component/DrillTargets";
 import TracePractice from "./component/TracePractice";
+import MemoPractice from "./component/MemoPractice";
 import { getDrillTargetGroups, filterDrillTargets } from "./utils/drillTargets";
 import { DEFAULT_LETTER_PAIRS } from "./utils/letterScheme";
 import { getAppUpdate } from "./serviceWorkerRegistration";
 import { createBackupBlob, waitForBackupStorage } from "./utils/backupExport";
 import "./menu.css";
+import { MEMO_REVIEW_KEY, normalizeMemoReviews, readMemoReviews, writeMemoReviews } from "./utils/memoDrill";
 import { LIBRARY_PREFERENCES_KEY, normalizeLibraryPreferences, normalizeLibraryFilters, readLibraryPreferences, writeLibraryPreferences, sameLibraryFilters } from "./utils/libraryPreferences";
 import { applySolveResult, getSolveResult, parseDnfReason, formatDnfReason } from "./utils/solveResult";
 import { Helmet } from "react-helmet";
@@ -71,6 +73,7 @@ import {
   replaceBundledAlgLibraryEntries,
   setLocalAppMetaValue,
   updateAlgLibraryEntry,
+  updateAlgLibraryMemo,
 } from "./utils/localDatabase";
 import { getBundledAlgLibraryEntries } from "./data/bundledAlgLibrary";
 import { APP_LAST_UPDATED_LABEL } from "./buildMeta";
@@ -83,6 +86,13 @@ const BUNDLED_ALG_LIBRARY_VERSION = "2026-06-19-v5";
 const FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT = 250;
 const FULL_SESSION_LOCAL_STORAGE_CHAR_LIMIT = 2500000;
 const PRACTICE_LOCAL_STORAGE_SOLVE_LIMIT = 300;
+const DRILL_TYPES = [
+  ["alg-review", "Alg Review"],
+  ["memo-flow", "Flow"],
+  ["trace", "Trace"],
+  ["memo", "Memo"],
+];
+const isAlgorithmDrill = (mode) => mode === "alg-review" || mode === "memo-flow";
 const ALG_REVIEW_CUBE_DEFINITION = experimentalCube3x3x3KPuzzle;
 const ALG_REVIEW_ROTATION_SEQUENCES = [
   "",
@@ -196,6 +206,7 @@ class App extends React.Component {
       algLibraryRecentMatches: [],
       algLibraryImporting: false,
       algLibraryNotice: null,
+      memoDrillRevision: 0,
       memoAuditOpen: false,
       memoAuditLoading: false,
       memoAuditEntries: [],
@@ -440,6 +451,7 @@ class App extends React.Component {
       practiceSolves,
       parseSettings: this.state.parse_settings || null,
       libraryPreferences: this.getLibraryPreferences(),
+      memoReviews: readMemoReviews(),
       libraryEntries,
     });
     const label = fileLabel ? `-${fileLabel}` : "";
@@ -497,6 +509,7 @@ class App extends React.Component {
     await waitForBackupStorage(this.localPersistenceReady);
     await waitForBackupStorage(this.localDatabaseWritePromise);
     await importAlgLibraryEntries(entries, { strict: true });
+    this.setState((state) => ({ memoDrillRevision: state.memoDrillRevision + 1 }));
     await this.refreshAlgLibrarySummary();
     if (this.state.activeView === "alg-library") await this.refreshAlgLibraryEntries();
     return `Library restored. ${entries.length} ${entries.length === 1 ? "entry" : "entries"}.`;
@@ -530,7 +543,9 @@ class App extends React.Component {
     }
     const settingsSaved = !parseSettings || this.safeSetJsonStorage("setting", parseSettings);
     const preferencesSaved = !preferences || writeLibraryPreferences(preferences);
-    this.setState({
+    const reviewsSaved = backup.memoReviews === undefined || writeMemoReviews(normalizeMemoReviews(backup.memoReviews));
+    this.setState((state) => ({
+      memoDrillRevision: state.memoDrillRevision + 1,
       sessions, activeSessionId,
       ...(practiceSolves !== undefined ? { practiceSolves } : {}),
       ...(parseSettings ? { parse_settings: parseSettings } : {}),
@@ -540,7 +555,7 @@ class App extends React.Component {
         algLibrarySearch: preferences.lastUsed.search,
         algLibrarySavedFilters: preferences.saved,
       } : {}),
-    }, () => {
+    }), () => {
       this.initialStatsFromLocalstorage();
       this.refreshAlgLibrarySummary().catch((error) => console.warn("Algorithm summary refresh failed", error));
       if (this.state.activeView === "alg-library") {
@@ -552,7 +567,7 @@ class App extends React.Component {
     const summary = [`${count} ${count === 1 ? "solve" : "solves"}`];
     if (practiceSolves !== undefined) summary.push(`${practiceSolves.length} practice ${practiceSolves.length === 1 ? "attempt" : "attempts"}`);
     if (algLibraryEntries.length) summary.push(`${algLibraryEntries.length} ${algLibraryEntries.length === 1 ? "algorithm" : "algorithms"}`);
-    const warning = !settingsSaved || !preferencesSaved ? " Some settings could not be saved on this device." : "";
+    const warning = !settingsSaved || !preferencesSaved || !reviewsSaved ? " Some settings could not be saved on this device." : "";
     return `Backup restored. ${summary.join(" · ")}.${warning}`;
   };
   reloadUpdatedApp = () => window.location.reload();
@@ -1330,6 +1345,25 @@ class App extends React.Component {
     return orderedRows;
   };
 
+  loadMemoDrillEntries = async () => {
+    await this.waitForAlgLibrary();
+    const result = await getAlgLibraryEntries({ pieceType: "all", search: "", limit: 5000 });
+    return result.entries || [];
+  };
+
+  saveMemoDrillWord = async (entry, word) => {
+    const saved = await updateAlgLibraryMemo(entry.id, word);
+    await this.refreshAlgLibrarySummary();
+    this.setState((state) => ({
+      ...this.mergeSavedAlgLibraryEntryState(state, saved),
+      memoAuditEntries: (state.memoAuditEntries || []).map((row) => row.id === saved.id ? saved : row),
+      algLibraryDraft: state.algLibrarySelectedEntryId === saved.id && state.algLibraryDraft
+        ? { ...state.algLibraryDraft, memoWord: saved.memo_word || "" }
+        : state.algLibraryDraft,
+    }));
+    return saved;
+  };
+
   openMemoAudit = async () => {
     this.setState({
       memoAuditOpen: true,
@@ -1342,10 +1376,9 @@ class App extends React.Component {
     });
 
     try {
-      await this.waitForAlgLibrary();
-      const result = await getAlgLibraryEntries({ pieceType: "all", search: "", limit: 5000 });
+      const entries = await this.loadMemoDrillEntries();
       this.setState({
-        memoAuditEntries: Array.isArray(result.entries) ? result.entries : [],
+        memoAuditEntries: entries,
         memoAuditLoading: false,
       });
     } catch (error) {
@@ -1415,49 +1448,14 @@ class App extends React.Component {
     });
 
     try {
-      const savedEntry = await updateAlgLibraryEntry(entry.id, {
-        description: entry.description || "",
-        alg: entry.alg || "",
-        memoWord: draftMemo,
-        category: entry.category || "",
-        notes: entry.notes || "",
-        alternateAlgs: this.getEntryAlternateAlgs(entry),
-      });
-      await this.refreshAlgLibrarySummary();
-      const mergeEntry = (libraryEntry) => (libraryEntry.id === savedEntry.id ? savedEntry : libraryEntry);
-      this.setState((currentState) => ({
-        ...this.mergeSavedAlgLibraryEntryState(currentState, savedEntry),
+      const savedEntry = await this.saveMemoDrillWord(entry, draftMemo);
+      this.setState({
         memoAuditSaving: false,
         memoAuditEditingCell: null,
         memoAuditDraftMemo: "",
         memoAuditNotice: `Saved ${savedEntry.case_code}.`,
         algLibraryNotice: `Saved ${savedEntry.case_code} memo.`,
-        memoAuditEntries: Array.isArray(currentState.memoAuditEntries)
-          ? currentState.memoAuditEntries.map(mergeEntry)
-          : [],
-        algLibraryAllEntries: Array.isArray(currentState.algLibraryAllEntries)
-          ? currentState.algLibraryAllEntries.map(mergeEntry)
-          : [],
-        algLibraryEntries: Array.isArray(currentState.algLibraryEntries)
-          ? currentState.algLibraryEntries.map(mergeEntry)
-          : [],
-        algLibraryDraft:
-          currentState.algLibrarySelectedEntryId === savedEntry.id
-            ? {
-                description: savedEntry.description || "",
-                alg: savedEntry.alg || "",
-                memoWord: savedEntry.memo_word || "",
-                category: savedEntry.category || "",
-                notes: savedEntry.notes || "",
-                alternateAlgs: this.getEntryAlternateAlgs(savedEntry),
-              }
-            : currentState.algLibraryDraft,
-        solveDetailsLibraryByCase: Object.keys(currentState.solveDetailsLibraryByCase || {}).reduce((acc, key) => {
-          const libraryEntry = currentState.solveDetailsLibraryByCase[key];
-          acc[key] = libraryEntry && libraryEntry.id === savedEntry.id ? savedEntry : libraryEntry;
-          return acc;
-        }, {}),
-      }));
+      });
     } catch (error) {
       this.setState({
         memoAuditSaving: false,
@@ -5471,6 +5469,7 @@ class App extends React.Component {
   };
   startDrillSession = async () => {
     const { drillMode, activeView } = this.state;
+    if (!isAlgorithmDrill(drillMode)) return;
     const pieceType = this.getDrillSetupPieceType();
     if (this.state.drillMode === "alg-review") {
       this.resetAlgReviewAttemptCube();
@@ -6365,6 +6364,7 @@ class App extends React.Component {
   }
   componentDidUpdate = (prevProps, prevState) => {
     if (this.state.activeView === "drill" && this.state.drillTab === "setup" && !this.state.drillSessionActive &&
+        isAlgorithmDrill(this.state.drillMode) &&
         (prevState.activeView !== "drill" || prevState.drillTab !== "setup" || prevState.drillSessionActive ||
          prevState.drillMode !== this.state.drillMode || prevState.algReviewPieceType !== this.state.algReviewPieceType ||
          prevState.drillPieceTypes !== this.state.drillPieceTypes)) {
@@ -7184,6 +7184,7 @@ class App extends React.Component {
       localStorage.removeItem("practiceSolves");
       localStorage.removeItem("setting");
       localStorage.removeItem(LIBRARY_PREFERENCES_KEY);
+      localStorage.removeItem(MEMO_REVIEW_KEY);
       localStorage.setItem("setting", JSON.stringify(preservedSetting));
       this.persistSessionStorage([freshSession], freshSession.id);
       const saved = await this.persistPracticeSolves([], { replaceAll: true });
@@ -7591,10 +7592,10 @@ class App extends React.Component {
       const setupPieceType = reviewMode ? this.state.algReviewPieceType : drillFlowPieceType;
       const setupCategory = reviewMode ? this.state.algReviewGroup : this.state.drillFlowGroup;
       const setupEntries = reviewMode ? this.state.algReviewEntries : this.state.drillFlowEntries;
-      const isDrillSetup = !this.state.drillSessionActive && drillTab === "setup";
-      const targetGroups = isDrillSetup ? getDrillTargetGroups(setupPieceType, this.state.parse_settings) : [];
+      const setupMode = !this.state.drillSessionActive && drillTab === "setup" ? this.state.drillMode : null;
+      const targetGroups = isAlgorithmDrill(setupMode) ? getDrillTargetGroups(setupPieceType, this.state.parse_settings) : [];
       const targetSelection = this.getDrillTargetSelection(setupPieceType, targetGroups);
-      const caseCount = isDrillSetup && setupEntries
+      const caseCount = isAlgorithmDrill(setupMode) && setupEntries
         ? this.filterDrillSetupEntries(setupEntries, setupPieceType, setupCategory, targetGroups).length : null;
       const recentDrillRecords = this.getRecentDrillAttemptRecords(30);
       const drillStatsEntryMap = new Map();
@@ -7807,24 +7808,30 @@ class App extends React.Component {
             </React.Fragment>
           ) : (
             <React.Fragment>
-              {drillTab === "setup" ? (
-                <div className="drill_setup_panel">
+              {setupMode && (
+                <div className="drill_type_picker">
                   <div className="drill_setup_modes" role="group" aria-label="Drill type">
-                    <button
-                      type="button"
-                      aria-pressed={reviewMode}
-                      onClick={() => this.setDrillMode("alg-review")}
-                    >
-                      Alg Review
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!reviewMode}
-                      onClick={() => this.setDrillMode("memo-flow")}
-                    >
-                      Flow
-                    </button>
+                    {DRILL_TYPES.map(([mode, label]) => (
+                      <button key={mode} type="button" aria-pressed={setupMode === mode} onClick={() => this.setDrillMode(mode)}>
+                        {label}
+                      </button>
+                    ))}
                   </div>
+                </div>
+              )}
+              {setupMode === "trace" ? (
+                <TracePractice settings={this.state.parse_settings} />
+              ) : setupMode === "memo" ? (
+                <MemoPractice
+                  key={this.state.memoDrillRevision}
+                  settings={this.state.parse_settings}
+                  loadEntries={this.loadMemoDrillEntries}
+                  onSaveWord={this.saveMemoDrillWord}
+                  onOpenAudit={this.openMemoAudit}
+                  auditOpen={this.state.memoAuditOpen}
+                />
+              ) : setupMode ? (
+                <div className="drill_setup_panel">
                   <div className="drill_setup_grid">
                     <label className="drill_select_label">
                       Alg Type
@@ -7926,8 +7933,6 @@ class App extends React.Component {
                     ) : null}
                   </div>
                 </div>
-              ) : drillTab === "trace" ? (
-                <TracePractice settings={this.state.parse_settings} />
               ) : drillTab === "recents" ? (
                 <div className="drill_page_panel">
                   <div className="drill_page_header">
@@ -9255,18 +9260,6 @@ class App extends React.Component {
                 <button
                   type="button"
                   className="nav_item"
-                  aria-current={this.state.drillTab === "trace" ? "page" : undefined}
-                  onClick={() => this.setState({ drillTab: "trace" })}
-                >
-                  <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
-                    <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10" />
-                  </svg>
-                  <span className="nav_label">Trace</span>
-                </button>
-                <button
-                  type="button"
-                  className="nav_item"
                   aria-current={this.state.drillTab === "recents" ? "page" : undefined}
                   onClick={() => this.setState({ drillTab: "recents" })}
                 >
@@ -9413,7 +9406,7 @@ class App extends React.Component {
             className="solve_modal_backdrop solve_modal_backdrop_top"
             onClick={this.closeMemoAudit}
           >
-            <div className="memo_audit_modal" onClick={(event) => event.stopPropagation()}>
+            <div className="memo_audit_modal" role="dialog" aria-modal="true" aria-label="Memo Audit" onClick={(event) => event.stopPropagation()}>
               <div className="memo_audit_header">
                 <div>
                   <div className="solve_modal_title">Memo Audit</div>

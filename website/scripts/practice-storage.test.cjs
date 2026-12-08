@@ -138,6 +138,11 @@ test("migrates fallback algorithm edits without overwriting later database edits
     const migrated = (await storage.getAlgLibraryEntries({ pieceType: "edge" })).entries[0];
     assert.equal(migrated.memo_word, "My custom memo");
     assert.deepEqual(migrated.alternate_algs, ["R U2 R'"]);
+    const edited = await storage.updateAlgLibraryMemo(entry.id, "  Drill edit  ");
+    assert.equal(edited.memo_word, "Drill edit");
+    assert.deepEqual(edited.alternate_algs, migrated.alternate_algs);
+    assert.equal(edited.alg, migrated.alg);
+    assert.equal(edited.description, migrated.description);
     await storage.updateAlgLibraryEntry(entry.id, { ...entry, memoWord: "Edited again" });
     await storage.bootstrapFallbackAlgLibrary();
     assert.equal((await storage.getAlgLibraryEntries({ pieceType: "edge" })).entries[0].memo_word, "Edited again");

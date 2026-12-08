@@ -1,0 +1,30 @@
+.memo_practice { width: min(100%, 34rem); margin: 0 auto; color: var(--text); }
+.memo_controls { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.memo_controls label, .memo_edit label { display: grid; gap: .25rem; margin: 0; color: var(--text-dim); font-size: .83rem; }
+.memo_controls select, .memo_edit input {
+  width: 100%; min-width: 0; min-height: 44px; padding: .4rem .65rem; font: inherit; font-size: 1rem;
+  color: var(--text); background: var(--bg-soft); border: 1px solid var(--line); border-radius: .5rem;
+}
+.memo_card, .memo_empty { text-align: center; padding: clamp(1rem, 4vh, 2.5rem) 0 .65rem; }
+.memo_caption, .memo_count, .memo_outcome { color: var(--text-dim); font-size: .85rem; }
+.memo_cue { font-size: clamp(2.3rem, 8vw, 3.75rem); margin: .5rem 0 .85rem; line-height: 1.07; overflow-wrap: anywhere; }
+.memo_answer { display: grid; gap: .2rem; color: var(--accent); font-size: 1.5rem; overflow-wrap: anywhere; }
+.memo_practice button { touch-action: manipulation; }
+.memo_link, .memo_edit button, .memo_reveal, .memo_ratings button, .memo_response button {
+  min-height: 44px; padding: .35rem .8rem; font: inherit; border-radius: .5rem;
+  cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+}
+.memo_reveal, .memo_ratings button:last-child { background: var(--accent); color: var(--bg); font-weight: 650; border-color: transparent; }
+.memo_reveal { min-width: 9rem; }
+.memo_link, .memo_response button { background: transparent; border-color: transparent; color: var(--accent); }
+.memo_ratings { display: flex; justify-content: center; gap: .45rem; margin: .9rem 0 .15rem; }
+.memo_ratings button { min-width: min(5.65rem, 28%); }
+.memo_pair_answer, .memo_edit { width: min(100%, 22rem); margin: .5rem auto 0; }
+.memo_response { display: flex; align-items: center; justify-content: center; min-height: 44px; gap: .3rem; }
+.memo_conflicts { font-size: .84rem; color: var(--warn); }
+.memo_conflicts p { margin: .2rem 0; }
+.memo_edit label { text-align: left; }
+.memo_edit button { margin: .4rem .2rem; }
+.memo_count { text-align: center; font-variant-numeric: tabular-nums; }
+.memo_audit_link { display: block; margin: .45rem auto 0; color: var(--text-dim); font-size: .875rem; }
+.memo_practice :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

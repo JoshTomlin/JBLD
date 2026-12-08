@@ -59,5 +59,6 @@ export async function readSolveBackup(file) {
     sessions, activeSessionId, practiceSolves, algLibraryEntries,
     parseSettings: isRecord(backup.parseSettings) ? backup.parseSettings : null,
     libraryPreferences: backup.libraryPreferences,
+    memoReviews: backup.memoReviews,
   };
 }

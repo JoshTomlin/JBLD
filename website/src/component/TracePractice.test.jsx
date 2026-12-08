@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import TracePractice from "./TracePractice";
 import { DEFAULT_LETTER_PAIRS } from "../utils/letterScheme";
 
@@ -12,96 +12,91 @@ jest.mock("./TraceCube", () => ({ slotMap, highlight }) => (
 
 const currentSlot = () => screen.getByTestId("cube").dataset.marked;
 const answer = () => DEFAULT_LETTER_PAIRS[screen.getByTestId("cube").dataset.occupant];
+const pad = () => within(screen.getByRole("group", { name: "Letter pad" }));
+const tapLetter = (name) => fireEvent.click(pad().getByRole("button", { name, exact: true }));
+const pressKey = (key) => fireEvent.keyDown(document.body, { key });
 
 afterEach(() => jest.restoreAllMocks());
 
-it("keeps focus for single-letter repetitions and lets the user correct a miss", () => {
+it("shows the alphabet in order and advances on a correct tap without opening an input", () => {
   render(<TracePractice />);
-  const field = screen.getByLabelText("Sticker letter");
-  field.focus();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const keys = pad().getAllByRole("button");
+  expect(keys.map((key) => key.textContent).join("")).toBe("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+  expect(pad().getByRole("button", { name: "Y" }).disabled).toBe(true);
+  expect(pad().getByRole("button", { name: "Z" }).disabled).toBe(true);
+
   const originalSlot = currentSlot();
-  fireEvent.change(field, { target: { value: "?" } });
+  tapLetter(answer() === "A" ? "B" : "A");
   expect(screen.getByText("Try again")).toBeTruthy();
   expect(currentSlot()).toBe(originalSlot);
-  fireEvent.change(field, { target: { value: answer().toLowerCase() } });
-  expect(screen.getByText("0/1 first try")).toBeTruthy();
+  tapLetter(answer());
   expect(currentSlot()).not.toBe(originalSlot);
-  expect(document.activeElement).toBe(field);
-  fireEvent.change(field, { target: { value: answer() } });
+  expect(screen.getByText("0/1 first try")).toBeTruthy();
+  tapLetter(answer());
   expect(screen.getByText("1/2 first try")).toBeTruthy();
 });
 
-it("follows the occupant from the configured buffer and carries the revealed letter into the trace", () => {
+it("follows the indicated sticker from the configured buffer after revealing a target", () => {
   render(<TracePractice settings={{ EDGES_BUFFER: "RU" }} />);
   fireEvent.click(screen.getByRole("button", { name: "Trace pair" }));
-  const field = screen.getByLabelText("Where does this sticker go?");
   expect(currentSlot()).toBe("RU");
   const firstTarget = screen.getByTestId("cube").dataset.occupant;
   const firstLetter = answer();
-  act(() => field.focus());
-  const reveal = screen.getByRole("button", { name: "Reveal" });
-  act(() => reveal.focus());
-  fireEvent.click(reveal);
-  expect(document.activeElement).toBe(field);
+  fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
   expect(screen.getByText(`${firstTarget} · ${firstLetter}`)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   expect(currentSlot()).toBe(firstTarget);
   expect(screen.getByLabelText("Trace so far").textContent).toBe(firstLetter + "·");
   const secondLetter = answer();
-  fireEvent.change(field, { target: { value: secondLetter } });
+  tapLetter(secondLetter);
   expect(screen.getByText(`${firstLetter} ${secondLetter} · Complete`)).toBeTruthy();
   expect(screen.getByText("1/2 first try")).toBeTruthy();
   expect(currentSlot()).toBe("RU");
 });
 
-it("allows typing an entire custom buffer label before checking", () => {
-  jest.spyOn(Math, "random").mockReturnValue(.2); // Pick UF, the first sticker of the third edge.
-  render(<TracePractice settings={{ EDGES_BUFFER: "UF", LETTER_PAIRS_DICT: JSON.stringify({ UF: "Sea" }) }} />);
+it.each(["Sea", "戸", "Z"])("accepts the configured sticker label %s in a single tap", (label) => {
+  jest.spyOn(Math, "random").mockReturnValue(.2); // Select the UF sticker.
+  render(<TracePractice settings={{ LETTER_PAIRS_DICT: JSON.stringify({ UF: label }) }} />);
   expect(currentSlot()).toBe("UF");
-  const field = screen.getByLabelText("Sticker letter");
-  fireEvent.change(field, { target: { value: "S" } });
-  expect(field.value).toBe("S");
-  expect(screen.queryByText("Try again")).toBeNull();
-  fireEvent.change(field, { target: { value: "sea" } });
-  fireEvent.click(screen.getByRole("button", { name: "Check" }));
+  tapLetter(label);
   expect(screen.getByText("1/1 first try")).toBeTruthy();
+  expect(currentSlot()).not.toBe("UF");
 });
 
-it("lets the user confirm a composed answer from the mobile keyboard", () => {
+it("accepts a multi-character hardware answer as soon as the last character is typed", () => {
   jest.spyOn(Math, "random").mockReturnValue(.2);
-  render(<TracePractice settings={{ LETTER_PAIRS_DICT: JSON.stringify({ UF: "戸" }) }} />);
-  const field = screen.getByLabelText("Sticker letter");
-  fireEvent.compositionStart(field);
-  fireEvent.change(field, { target: { value: "戸" } });
-  expect(field.value).toBe("戸");
-  fireEvent.compositionEnd(field);
-  fireEvent.click(screen.getByRole("button", { name: "Check" }));
+  render(<TracePractice settings={{ LETTER_PAIRS_DICT: JSON.stringify({ UF: "Sea" }) }} />);
+  pressKey("s");
+  pressKey("e");
+  expect(currentSlot()).toBe("UF");
+  expect(screen.queryByText("Try again")).toBeNull();
+  pressKey("a");
   expect(screen.getByText("1/1 first try")).toBeTruthy();
 });
 
-it("fits the visual viewport only while typing on a short touch screen", () => {
-  const descriptor = Object.getOwnPropertyDescriptor(window, "visualViewport");
-  const previousMedia = window.matchMedia;
-  const viewport = Object.assign(new EventTarget(), { width: 360, height: 780, offsetTop: 0, scale: 1 });
-  Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
-  window.matchMedia = (query) => ({ matches: query === "(pointer: coarse)" });
-  try {
-    render(<TracePractice />);
-    const input = screen.getByLabelText("Sticker letter");
-    act(() => input.focus());
-    expect(screen.queryByRole("button", { name: "Hide keyboard" })).toBeNull();
-    act(() => {
-      Object.assign(viewport, { height: 385, offsetTop: 42 });
-      viewport.dispatchEvent(new Event("resize"));
-    });
-    const compact = input.closest('[data-keyboard="open"]');
-    expect(compact.style.getPropertyValue("--trace-keyboard-height")).toBe("385px");
-    expect(compact.style.getPropertyValue("--trace-keyboard-top")).toBe("42px");
-    fireEvent.click(screen.getByRole("button", { name: "Hide keyboard" }));
-    expect(input.closest('[data-keyboard="open"]')).toBeNull();
-  } finally {
-    if (descriptor) Object.defineProperty(window, "visualViewport", descriptor);
-    else delete window.visualViewport;
-    window.matchMedia = previousMedia;
-  }
+it("lets a keyboard user confirm a short label shared with a longer label", () => {
+  jest.spyOn(Math, "random").mockReturnValue(.2);
+  render(<TracePractice settings={{ LETTER_PAIRS_DICT: JSON.stringify({ UF: "S", LU: "Sea" }) }} />);
+  pressKey("s");
+  expect(currentSlot()).toBe("UF");
+  expect(screen.queryByText(/first try/)).toBeNull();
+  pressKey("Enter");
+  expect(screen.getByText("1/1 first try")).toBeTruthy();
+});
+
+it("accepts unmodified hardware letters while preserving shortcuts and typing in other controls", () => {
+  render(<><input aria-label="Other control" /><TracePractice /></>);
+  const originalSlot = currentSlot();
+  const key = answer().toLowerCase();
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Other control" }), { key });
+  fireEvent.keyDown(document.body, { key, ctrlKey: true });
+  fireEvent.keyDown(document.body, { key, metaKey: true });
+  fireEvent.keyDown(document.body, { key, altKey: true });
+  fireEvent.keyDown(document.body, { key, repeat: true });
+  expect(currentSlot()).toBe(originalSlot);
+  expect(screen.queryByText(/first try/)).toBeNull();
+  pressKey(key);
+  expect(currentSlot()).not.toBe(originalSlot);
+  expect(screen.getByText("1/1 first try")).toBeTruthy();
 });

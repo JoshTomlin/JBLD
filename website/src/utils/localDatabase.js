@@ -1282,6 +1282,25 @@ export async function getAlgLibraryEntries(options = {}) {
   }
 }
 
+export async function updateAlgLibraryMemo(id, memoWord) {
+  const word = String(memoWord || "").trim();
+  const db = await getDatabase().catch(() => null);
+  if (db) {
+    const result = await db.query(
+      `UPDATE alg_library_entries SET memo_word = NULLIF($2, ''), updated_at = timezone('utc', now())
+       WHERE id = $1 RETURNING *`, [id, word]
+    );
+    if (result.rows.length) return normalizeAlgLibraryEntry(result.rows[0]);
+  }
+  const entries = readFallbackAlgLibraryEntries();
+  const index = entries.findIndex((entry) => entry.id === id);
+  if (index < 0) throw new Error("This algorithm library entry could not be found.");
+  const saved = normalizeAlgLibraryEntry({ ...entries[index], memo_word: word, updated_at: new Date().toISOString() });
+  entries[index] = saved;
+  writeFallbackAlgLibraryEntries(entries);
+  return saved;
+}
+
 export async function updateAlgLibraryEntry(id, updates = {}) {
   const normalizedId = String(id || "");
   if (!normalizedId) {

@@ -8,7 +8,7 @@ jest.mock("cubing/puzzles", () => ({}));
 import { DEFAULT_LETTER_PAIRS } from "./letterScheme";
 import { toCanonicalStickerName } from "./localCommParser";
 import { reidCornerOrder, reidEdgeOrder } from "./solveRecommender";
-import { createTraceRound, matchesTraceAnswer } from "./traceTrainer";
+import { createTraceRound, getTracePairs, matchesTraceAnswer } from "./traceTrainer";
 
 const centerFaces = "URFDLB".split("");
 const allSlots = [...Object.keys(DEFAULT_LETTER_PAIRS), ...centerFaces].sort();
@@ -120,4 +120,35 @@ it("falls back to the configured type's standard buffer and lettering on old or 
   const round = createTraceRound({ pieceType: "corner", settings: { CORNER_BUFFER: "XYZ", LETTER_PAIRS_DICT: "bad json" }, random: () => 0 });
   expect(round.buffer).toBe("UFR");
   expect(round.targets.map(({ letter }) => letter)).toEqual(["A", "B"]);
+});
+
+it.each([
+  ["edge", { EDGES_BUFFER: "BU" }, 440, "BM", "AQ", "BX"],
+  ["corner", { CORNER_BUFFER: "RFU" }, 378, "BQ", "CJ", "DX"],
+])("maps only physically traceable %s library pairs to an exact legal cube state", (pieceType, settings, size, samePiece, bufferPair, target) => {
+  const pairs = getTracePairs(pieceType, settings);
+  expect(pairs.size).toBe(size);
+  expect(pairs.has(samePiece)).toBe(false);
+  expect(pairs.has(bufferPair)).toBe(false);
+  for (const code of [target, target.split("").reverse().join("")]) {
+    const targetStickers = pairs.get(code);
+    const round = createTraceRound({ pieceType, settings, targetStickers });
+    expect(round.targets.map(({ sticker }) => sticker)).toEqual(targetStickers);
+    expect(round.targets.map(({ letter }) => letter).join("")).toBe(code);
+    expect(round.slotMap[round.buffer]).toBe(targetStickers[0]);
+    expect(round.slotMap[targetStickers[0]]).toBe(targetStickers[1]);
+    expect(round.slotMap[targetStickers[1]]).toBe(round.buffer);
+    checkOrbit(round.slotMap, reidEdgeOrder);
+    checkOrbit(round.slotMap, reidCornerOrder);
+  }
+});
+
+it("matches whole scheme tokens and rejects invalid supplied sticker pairs", () => {
+  const settings = { LETTER_PAIRS_DICT: { UB: "Ne\u0301", UR: "△" }, EDGES_BUFFER: "bad" };
+  const pairs = getTracePairs("edge", settings);
+  expect(pairs.get("NÉ△")).toEqual(["UB", "UR"]);
+  expect(pairs.has("AB")).toBe(false);
+  for (const targetStickers of [["UB", "BU"], ["UF", "UR"], ["LU", "?"], ["UR"]]) {
+    expect(createTraceRound({ pieceType: "edge", settings, targetStickers })).toBeNull();
+  }
 });

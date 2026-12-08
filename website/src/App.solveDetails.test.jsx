@@ -1158,18 +1158,35 @@ describe("solve details view data", () => {
     expect(app.state.drillStatusMessage).toBe("Back to alpha");
   });
 
-  it("opens Trace from Drill and returns to the existing training setup", () => {
+  it("opens Trace and Memo as drill types and keeps the selected type when returning from Recents", async () => {
     const app = new App();
     app.setState = (update) => Object.assign(app.state, update);
-    app.setState({ activeView: "drill", drillMode: "memo-flow" });
+    app.loadMemoDrillEntries = jest.fn(async () => [{ piece_type: "edge", case_code: "AB", memo_word: "Abbey" }]);
+    app.setState({ activeView: "drill", drillMode: "memo-flow", drillDisplayMode: "next" });
     const view = render(app.desktop_layout());
     const tabs = within(view.getByRole("navigation", { name: "Drill" }));
-    fireEvent.click(tabs.getByRole("button", { name: "Trace" }));
+    const selectType = (name) => {
+      fireEvent.click(within(view.getByRole("group", { name: "Drill type" })).getByRole("button", { name }));
+      view.rerender(app.desktop_layout());
+    };
+    expect(tabs.getAllByRole("button").map((button) => button.textContent)).toEqual(["Drill", "Recents", "Stats"]);
+    selectType("Trace");
+    expect(view.getByRole("region", { name: "Trace practice" })).toBeTruthy();
+    expect(view.getByRole("group", { name: "Letter pad" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Start Flow/ })).toBeNull();
+    fireEvent.click(tabs.getByRole("button", { name: "Recents" }));
     view.rerender(app.desktop_layout());
-    expect(view.getByRole("textbox", { name: "Sticker letter" })).toBeTruthy();
+    expect(view.queryByRole("group", { name: "Drill type" })).toBeNull();
     fireEvent.click(tabs.getByRole("button", { name: "Drill" }));
     view.rerender(app.desktop_layout());
-    expect(view.getByRole("button", { name: "Flow" }).getAttribute("aria-pressed")).toBe("true");
+    expect(view.getByRole("button", { name: "Trace" }).getAttribute("aria-pressed")).toBe("true");
+    selectType("Memo");
+    expect(view.getByRole("region", { name: "Memo practice" })).toBeTruthy();
+    await waitFor(() => expect(app.loadMemoDrillEntries).toHaveBeenCalled());
+    selectType("Flow");
+    expect(view.getByRole("button", { name: "Think Ahead" }).getAttribute("aria-pressed")).toBe("true");
+    selectType("Alg Review");
+    expect(view.getByRole("button", { name: /Start Alg Review/ })).toBeTruthy();
   });
 
   it("force-refreshes Drill entries from the library when starting", async () => {
