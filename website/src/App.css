@@ -862,7 +862,6 @@ textarea {
   grid-auto-rows: min-content;
   height: 100%;
   overflow: auto;
-  padding-right: 2px;
   gap: 8px;
 }
 
@@ -2948,12 +2947,6 @@ textarea {
 .solve_recommendation_cycle_break:focus {
   outline: 2px solid rgba(251, 191, 36, 0.38);
   outline-offset: 1px;
-}
-
-.solve_recommendation_hint {
-  color: #fcd34d;
-  font-size: 0.76rem;
-  line-height: 1.35;
 }
 
 .solve_recommendation_note {

@@ -81,6 +81,17 @@ import {
   persistPracticeSolvesToDatabase,
 } from "./utils/localDatabase";
 import { renderToStaticMarkup } from "react-dom/server";
+import { fireEvent, render, within } from "@testing-library/react";
+
+// jsdom implements the dialog element, but omits the native modal methods.
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
+afterAll(() => {
+  delete HTMLDialogElement.prototype.showModal;
+  delete HTMLDialogElement.prototype.close;
+});
 
 describe("solve details view data", () => {
   beforeEach(() => {
@@ -421,7 +432,7 @@ describe("solve details view data", () => {
     expect(panel.lines[1].value).toBe("BP");
   });
 
-  it("opens the last solve details modal with the selected solve", () => {
+  it("opens details by tapping the last solve box on the solve page", () => {
     const app = new App();
     app.setState = (update) => {
       const nextState =
@@ -433,10 +444,17 @@ describe("solve details view data", () => {
     const solve = {
       id: "solve-1",
       txt_solve: "parsed solve text",
+      time_solve: 42.83,
+      memo_time: 17.1,
+      exe_time: 25.73,
       comm_stats: [],
     };
 
-    app.openSolveDetails(solve);
+    app.state.solves_stats = [solve];
+    const view = render(app.desktop_layout());
+    const lastSolve = view.getByRole("button", { name: /open last solve details/i });
+    expect(lastSolve.textContent).not.toMatch(/view details|→/i);
+    fireEvent.click(lastSolve);
 
     expect(app.state.showLastSolveDetails).toBe(true);
     expect(app.state.selectedSolveDetails).toEqual(solve);
@@ -444,7 +462,7 @@ describe("solve details view data", () => {
     expect(app.state.loadingSolveDetails).toBe(true);
   });
 
-  it("recalculates a recommendation when a highlighted cycle break changes", () => {
+  it("shows the recommended targets and recalculates when a cycle break changes", () => {
     const app = new App();
     app.setState = (update, callback) => {
       const nextState = typeof update === "function" ? update(app.state, app.props) : update;
@@ -458,13 +476,36 @@ describe("solve details view data", () => {
     app.state = {
       ...app.state,
       selectedSolveDetails: solve,
+      showLastSolveDetails: true,
+      solveRecommendation: {
+        edgePairTargets: [[
+          { letter: "A", sticker: "UR", isCycleBreak: true, cycleBreakIndex: 0,
+            choices: [{ letter: "A", sticker: "UR" }, { letter: "B", sticker: "UB" }] },
+          { letter: "K" },
+        ]],
+        cornerPairs: ["CD"],
+        flips: [],
+        twists: [],
+        parity: null,
+        cycleBreakDetails: { edges: [{ sticker: "UR" }] },
+        notes: ["Cycle breaks: edges A."],
+        solved: true,
+      },
       solveRecommendationCycleBreakOverrides: {
         edges: ["UR", "UL"],
         corners: ["UBL"],
       },
     };
 
-    app.handleSolveRecommendationCycleBreakChange("edges", 0, "UB");
+    const view = render(app.desktop_layout());
+    const recommendation = within(view.getByText("Recommended Solve").parentElement);
+    expect(recommendation.getByText("K")).toBeTruthy();
+    expect(recommendation.getByText("CD")).toBeTruthy();
+    expect(recommendation.queryByText(/highlighted letters|cycle breaks:/i)).toBeNull();
+    expect(recommendation.queryByText(/^(Flips|Twists|Parity)$/)).toBeNull();
+    const cycleBreak = recommendation.getByRole("combobox", { name: /change edges cycle break/i });
+    expect(cycleBreak.hasAttribute("title")).toBe(false);
+    fireEvent.change(cycleBreak, { target: { value: "UB" } });
 
     expect(app.state.solveRecommendationCycleBreakOverrides).toEqual({
       edges: ["UB"],
@@ -474,6 +515,14 @@ describe("solve details view data", () => {
       edges: ["UB"],
       corners: ["UBL"],
     });
+
+    Object.assign(app.state.solveRecommendation, {
+      flips: ["E Flip"], twists: ["F Twist"], parity: { target: "R", label: "R Parity" }, solved: false,
+    });
+    view.rerender(app.desktop_layout());
+    for (const value of ["E Flip", "F Twist", "R", "Incomplete trace"]) {
+      expect(recommendation.getByText(value)).toBeTruthy();
+    }
   });
 
   it("passes cycle-break overrides into the recommendation builder", () => {
@@ -1672,12 +1721,13 @@ describe("history result controls", () => {
 
   it.each([false, true])("annotates history without opening details (practice=%s)", async (practice) => {
     const { app, solve, records } = setup(practice);
-    app.openSolveResultEditor(solve, "reason");
+    app.openSolveResultEditor(solve);
     app.updateSolveResultEditor({ category: "Wrong Exec", stage: "Corner" });
     await app.saveSolveResultEditor({ preventDefault: jest.fn() });
     expect(records()[0]).toMatchObject({ DNF: true, dnf_reason: "Wrong Corner Exec" });
     expect(app.state.showLastSolveDetails).toBe(false);
-    app.openSolveResultEditor(records()[0], "reason");
+    app.openSolveResultEditor(records()[0]);
+    expect(app.state.solveResultEditor).toMatchObject({ result: "dnf", category: "Wrong Exec", stage: "Corner" });
     app.updateSolveResultEditor({ category: "" });
     await app.saveSolveResultEditor({ preventDefault: jest.fn() });
     expect(records()[0]).toMatchObject({ DNF: true, dnf_reason: "" });
@@ -1685,6 +1735,57 @@ describe("history result controls", () => {
     app.updateSolveResultEditor({ result: "plus2" });
     await app.saveSolveResultEditor({ preventDefault: jest.fn() });
     expect(records()[0]).toMatchObject({ DNF: false, time_solve: 44.83, exe_time: 25.73 });
+  });
+
+  it("opens result options from the time and solve details from the compact split", () => {
+    const { app, solve } = setup();
+    app.openSolveDetails = jest.fn();
+    const row = render(app.renderHistorySolve(solve));
+    const time = row.getByRole("button", { name: /^adjust result/i });
+    const details = row.getByRole("button", { name: /^open solve details.*memo 17\.10.*exec 25\.73/i });
+    expect(row.getAllByRole("button")).toHaveLength(2);
+    expect(row.getByText("DNF", { exact: true })).toBeTruthy();
+    expect(row.container.textContent).not.toMatch(/add reason|⌄|›/i);
+    const split = details.querySelector(".history_split_times");
+    expect(split.textContent).toMatch(/^17\.10\s*\|\s*25\.73$/);
+    fireEvent.click(time);
+    expect(app.state.solveResultEditor.solve).toBe(solve);
+    expect(app.openSolveDetails).not.toHaveBeenCalled();
+    app.state.solveResultEditor = null;
+    fireEvent.click(split);
+    expect(app.openSolveDetails).toHaveBeenCalledWith(solve);
+    expect(app.state.solveResultEditor).toBeNull();
+  });
+
+  it("lets a successful solve be marked DNF and annotated in one dialog", () => {
+    const { app, solve, records } = setup();
+    solve.DNF = false;
+    app.state.activeView = "history";
+    app.state.solves_stats = [solve];
+    const view = render(app.desktop_layout());
+    fireEvent.click(view.getByRole("button", { name: /^adjust result/i }));
+    view.rerender(app.desktop_layout());
+    const dialog = within(view.getByRole("dialog", { name: "Solve result" }));
+    expect(dialog.queryByRole("combobox", { name: "DNF reason" })).toBeNull();
+    fireEvent.click(dialog.getByRole("radio", { name: "DNF" }));
+    view.rerender(app.desktop_layout());
+    fireEvent.change(dialog.getByRole("combobox", { name: "DNF reason" }), { target: { value: "Forgot Memo" } });
+    view.rerender(app.desktop_layout());
+    fireEvent.change(dialog.getByRole("combobox", { name: "Stage" }), { target: { value: "Edge" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    expect(records()[0]).toMatchObject({ DNF: true, dnf_reason: "Forgot Edge Memo", time_solve: 42.83 });
+  });
+
+  it("retains a legacy DNF reason until the result changes", async () => {
+    const { app, solve, records } = setup();
+    solve.dnf_reason = "Wrong Memo";
+    app.openSolveResultEditor(solve);
+    await app.saveSolveResultEditor({ preventDefault: jest.fn() });
+    expect(records()[0].dnf_reason).toBe("Wrong Memo");
+    app.openSolveResultEditor(records()[0]);
+    app.updateSolveResultEditor({ result: "ok" });
+    await app.saveSolveResultEditor({ preventDefault: jest.fn() });
+    expect(records()[0]).toMatchObject({ DNF: false, dnf_reason: "", time_solve: 42.83 });
   });
 
   it("keeps the editor open until its result write finishes", async () => {

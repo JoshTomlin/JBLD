@@ -6,15 +6,15 @@ export default function LastSolve({ solve, summary, practice, onOpen }) {
     return (
       <div className="last_solve_block last_solve_empty">
         <div className="last_solve_heading">{title}</div>
-        <p>{practice ? "Your next practise result will appear here." : "Your next result and letter pairs will appear here."}</p>
+        <p>No solves yet</p>
       </div>
     );
   }
 
   return (
     <button type="button" className="last_solve_block last_solve_link"
-      aria-label={`Open ${title.toLowerCase()} details`} onClick={() => onOpen(solve)}>
-      <span className="last_solve_heading">{title}<span className="last_solve_disclosure">View details <span aria-hidden="true">→</span></span></span>
+      aria-label={`Open ${title.toLowerCase()} details`} aria-haspopup="dialog" onClick={() => onOpen(solve)}>
+      <span className="last_solve_heading">{title}</span>
       <span className="last_solve_metrics">
         {summary.metrics.map((metric) => (
           <span key={metric.label} className="last_solve_metric">

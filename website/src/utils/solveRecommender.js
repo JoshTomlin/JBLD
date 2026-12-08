@@ -468,22 +468,6 @@ export function buildRecommendedSolve(solveOrSetting = {}, maybeSettings = {}, o
   }
   const flips = formatSpecialLabels(edges.specialLabels, "Flip");
   const twists = formatSpecialLabels(corners.specialLabels, "Twist");
-  const notes = [];
-
-  if (hasParity) {
-    notes.push("Parity detected. Corner memo assumes the usual UF/UR pseudo-swap handling.");
-  }
-  if (hasParity && twists.length) {
-    notes.push("Parity + twists: parity-shift from the parity target to the twist target's white/yellow face, then use top/bottom parity.");
-  }
-  if (edges.cycleBreaks.length || corners.cycleBreaks.length) {
-    notes.push(
-      `Cycle breaks: ${[
-        edges.cycleBreaks.length ? `edges ${edges.cycleBreaks.join(", ")}` : "",
-        corners.cycleBreaks.length ? `corners ${corners.cycleBreaks.join(", ")}` : "",
-      ].filter(Boolean).join("; ")}.`
-    );
-  }
 
   return {
     scramble,
@@ -512,6 +496,5 @@ export function buildRecommendedSolve(solveOrSetting = {}, maybeSettings = {}, o
       corners: corners.cycleBreakDetails,
     },
     solved: edges.solved && corners.solved,
-    notes,
   };
 }
