@@ -316,14 +316,14 @@ class App extends React.Component {
     window.addEventListener("appinstalled", this.handleAppInstalled);
     this.localPersistenceReady = this.bootstrapLocalPersistence();
     this.localDatabaseWritePromise = this.localPersistenceReady.catch(() => null);
+    this.sanitizeStoredSolveScrambleType();
+    this.handle_scramble("solve");
     this.localPersistenceReady
       .catch((error) => {
         console.warn("Local database bootstrap failed, using localStorage cache", error);
       })
       .finally(() => {
         this.initialStatsFromLocalstorage();
-        this.sanitizeStoredSolveScrambleType();
-        this.handle_scramble("solve");
         this.probeRemoteParserAvailability();
         this.syncSessionsWithCloud().catch((error) => {
           console.warn("Cloud sync bootstrapping failed, using local cache", error);

@@ -1428,6 +1428,26 @@ describe("practice history, backups and statistics", () => {
     getAlgLibraryEntries.mockResolvedValue({ entries: [{ id: "alg-1", case_code: "AB" }], totalCount: 1 });
   });
 
+  it("shows the first scramble while storage opens and preserves it after startup", async () => {
+    const app = createApp();
+    let finishStartup;
+    app.bootstrapLocalPersistence = () => new Promise((resolve) => { finishStartup = resolve; });
+    app.probeRemoteParserAvailability = jest.fn();
+    try {
+      app.componentDidMount();
+      expect(app.getActiveScramble()).toMatch(/[URFDLB]/);
+      app.handle_scramble("solve");
+      const chosenScramble = app.getActiveScramble();
+      finishStartup();
+      await app.localPersistenceReady;
+      await Promise.resolve();
+      expect(app.initialStatsFromLocalstorage).toHaveBeenCalled();
+      expect(app.getActiveScramble()).toBe(chosenScramble);
+    } finally {
+      app.componentWillUnmount();
+    }
+  });
+
   it("saves all attempts to the database even when the recovery cache is limited", async () => {
     const app = createApp();
     const solves = makeSolves(450);
