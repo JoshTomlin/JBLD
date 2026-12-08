@@ -4,8 +4,8 @@ import { experimentalCube3x3x3KPuzzle } from "cubing/puzzles";
 import { normalizeForOrientation, toCanonicalStickerName } from "./localCommParser";
 
 const cubeDefinition = experimentalCube3x3x3KPuzzle;
-const reidEdgeOrder = "UF UR UB UL DF DR DB DL FR FL BR BL".split(" ");
-const reidCornerOrder = "UFR URB UBL ULF DRF DFL DLB DBR".split(" ");
+export const reidEdgeOrder = "UF UR UB UL DF DR DB DL FR FL BR BL".split(" ");
+export const reidCornerOrder = "UFR URB UBL ULF DRF DFL DLB DBR".split(" ");
 const centerOrder = "U L F R B D".split(" ");
 const defaultCycleBreakLetters = ["B", "A", "D"];
 

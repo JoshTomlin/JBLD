@@ -37,7 +37,7 @@ function readLetterScheme(scheme) {
   }
 }
 
-export function getDrillTargetGroups(pieceType, settings = {}) {
+export function getDrillTargetGroups(pieceType, settings = {}, { includeBuffer = false } = {}) {
   const groups = stickerGroups[pieceType];
   if (!groups) return [];
 
@@ -50,7 +50,7 @@ export function getDrillTargetGroups(pieceType, settings = {}) {
       letter: typeof scheme[id] === "string" && scheme[id].trim() ? scheme[id].trim() : DEFAULT_LETTER_PAIRS[id],
     }));
     return { piece: stickers[0].id, stickers };
-  }).filter(({ piece }) => piece.split("").sort().join("") !== bufferFaces);
+  }).filter(({ piece }) => includeBuffer || piece.split("").sort().join("") !== bufferFaces);
 }
 
 export function filterDrillTargets(entries, groups, selectedStickerIds = [], includeInverses = false) {

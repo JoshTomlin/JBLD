@@ -1,0 +1,170 @@
+.trace_practice {
+  width: min(100%, 44rem);
+  min-width: 0;
+  margin: 0 auto;
+  color: var(--text);
+}
+
+.trace_toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .45rem .75rem;
+}
+
+.trace_choices {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  padding: 2px;
+  border-radius: .65rem;
+  background: var(--bg-soft);
+}
+
+.trace_choices button,
+.trace_reveal,
+.trace_check {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.trace_choices button {
+  min-height: 40px;
+  padding: .3rem .75rem;
+  border-radius: .5rem;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.trace_choices button[aria-pressed="true"] {
+  background: var(--line);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.trace_exercise {
+  display: grid;
+  gap: .45rem;
+  align-items: center;
+  margin-top: .5rem;
+}
+
+.trace_answer_panel {
+  width: min(100%, 25rem);
+  margin: 0 auto;
+  min-width: 0;
+}
+.trace_progress {
+  display: flex;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: .55rem 0 .35rem;
+  color: var(--text-dim);
+  font-size: .84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.trace_sequence {
+  display: flex;
+  gap: .35rem;
+  align-items: center;
+  overflow-wrap: anywhere;
+  padding: .2rem 0;
+  font-weight: 600;
+  letter-spacing: .025em;
+}
+
+.trace_sequence span {
+  min-width: 1.35rem;
+  text-align: center;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--line);
+}
+.trace_sequence .trace_sequence_current { color: var(--accent); border-color: var(--accent); }
+.trace_answer_form label { display: block; margin: .25rem 0 .35rem; font-weight: 600; }
+.trace_input_row { display: flex; align-items: stretch; gap: .45rem; }
+.trace_input_row input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: .35rem .75rem;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: .5rem;
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+}
+.trace_check,
+.trace_reveal {
+  min-height: 44px;
+  padding: .35rem .55rem;
+  border-radius: .5rem;
+  color: var(--accent);
+}
+.trace_check { background: var(--bg-soft); }
+.trace_check:disabled { color: var(--text-dim); opacity: .6; }
+.trace_feedback,
+.trace_practice_empty { color: var(--text-dim); font-size: .875rem; }
+.trace_feedback { min-height: 1.6rem; margin-top: .25rem; }
+.trace_missed { color: var(--danger, #f19e9c); }
+.trace_practice button:focus-visible, .trace_input_row input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (min-width: 660px), (orientation: landscape) and (min-width: 540px) and (max-height: 500px) {
+  .trace_exercise {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+}
+@media (max-width: 400px) {
+  .trace_choices button { padding-inline: .52rem; }
+}
+
+.trace_exercise[data-keyboard="open"] {
+  position: fixed;
+  z-index: 30;
+  inset-inline: 0;
+  top: var(--trace-keyboard-top);
+  height: var(--trace-keyboard-height);
+  margin: 0;
+  padding: .25rem .9rem;
+  overflow-y: auto;
+  background: var(--bg);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0;
+}
+.trace_exercise[data-keyboard="open"] .trace_cube {
+  --trace-side: clamp(76px, calc((var(--trace-keyboard-height) - 215px) / 1.9), 138px);
+}
+.trace_exercise[data-keyboard="open"] .trace_progress { padding-top: 0; }
+.trace_hide_keyboard {
+  position: absolute;
+  top: 0;
+  right: .5rem;
+  z-index: 1;
+  min-height: 44px;
+  padding: .25rem .4rem;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: .85rem;
+}
+@media (min-width: 540px) {
+  .trace_exercise[data-keyboard="open"] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: 1fr;
+    gap: 1.25rem;
+  }
+  .trace_exercise[data-keyboard="open"] .trace_cube {
+    --trace-side: clamp(70px, calc((var(--trace-keyboard-height) - 56px) / 1.9), 148px);
+  }
+}

@@ -12,6 +12,7 @@ import Timer from "./component/Timer";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import DrillTargets from "./component/DrillTargets";
+import TracePractice from "./component/TracePractice";
 import { getDrillTargetGroups, filterDrillTargets } from "./utils/drillTargets";
 import { DEFAULT_LETTER_PAIRS } from "./utils/letterScheme";
 import { getAppUpdate } from "./serviceWorkerRegistration";
@@ -7925,6 +7926,8 @@ class App extends React.Component {
                     ) : null}
                   </div>
                 </div>
+              ) : drillTab === "trace" ? (
+                <TracePractice settings={this.state.parse_settings} />
               ) : drillTab === "recents" ? (
                 <div className="drill_page_panel">
                   <div className="drill_page_header">
@@ -9248,6 +9251,18 @@ class App extends React.Component {
                 >
                   <span className="nav_icon nav_icon_solve"></span>
                   <span className="nav_label">Drill</span>
+                </button>
+                <button
+                  type="button"
+                  className="nav_item"
+                  aria-current={this.state.drillTab === "trace" ? "page" : undefined}
+                  onClick={() => this.setState({ drillTab: "trace" })}
+                >
+                  <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+                    <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10" />
+                  </svg>
+                  <span className="nav_label">Trace</span>
                 </button>
                 <button
                   type="button"

@@ -11,6 +11,7 @@ jest.mock("./utils/localSolveParser", () => ({
 }));
 
 jest.mock("./utils/localCommParser", () => ({
+  ...jest.requireActual("./utils/localCommParser"),
   buildLocalCommAnalysis: jest.fn(() => ({ commStats: [] })),
   normalizeForOrientation: jest.fn((_scramble, solve) => {
     const tokens = String(solve || "")
@@ -22,6 +23,7 @@ jest.mock("./utils/localCommParser", () => ({
 }));
 
 jest.mock("./utils/solveRecommender", () => ({
+  ...jest.requireActual("./utils/solveRecommender"),
   buildRecommendedSolve: jest.fn(),
 }));
 
@@ -1154,6 +1156,20 @@ describe("solve details view data", () => {
     expect(app.state.drillLastCommEntry).toBeNull();
     expect(app.state.drillCompletedCount).toBe(0);
     expect(app.state.drillStatusMessage).toBe("Back to alpha");
+  });
+
+  it("opens Trace from Drill and returns to the existing training setup", () => {
+    const app = new App();
+    app.setState = (update) => Object.assign(app.state, update);
+    app.setState({ activeView: "drill", drillMode: "memo-flow" });
+    const view = render(app.desktop_layout());
+    const tabs = within(view.getByRole("navigation", { name: "Drill" }));
+    fireEvent.click(tabs.getByRole("button", { name: "Trace" }));
+    view.rerender(app.desktop_layout());
+    expect(view.getByRole("textbox", { name: "Sticker letter" })).toBeTruthy();
+    fireEvent.click(tabs.getByRole("button", { name: "Drill" }));
+    view.rerender(app.desktop_layout());
+    expect(view.getByRole("button", { name: "Flow" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("force-refreshes Drill entries from the library when starting", async () => {
