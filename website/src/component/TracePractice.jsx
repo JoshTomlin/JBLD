@@ -12,18 +12,20 @@ const modes = [
   ["full", "Full scramble", "Full"],
 ];
 
-const alphabet = Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
 const normalize = (value) => value.trim().normalize("NFC").toUpperCase();
 
 export function LetterPad({ letters, onLetter, disabled = false }) {
-  const tokens = new Map(letters.map((letter) => [normalize(letter), letter]));
-  const english = Array.from(tokens.values()).every((letter) => /^[a-z]$/i.test(letter));
-  const keys = english ? alphabet : Array.from(tokens.keys()).sort((a, b) => a.localeCompare(b));
+  const tokens = new Map();
+  for (const letter of letters) {
+    const key = normalize(letter);
+    if (key && !tokens.has(key)) tokens.set(key, letter);
+  }
+  const keys = Array.from(tokens.keys()).sort((a, b) => a.localeCompare(b));
   return (
     <div className="trace_letter_pad" role="group" aria-label="Letter pad">
       {keys.map((key) => (
-        <button key={key} type="button" disabled={disabled || !tokens.has(key)}
-          onClick={() => onLetter(tokens.get(key))}>{tokens.get(key) || key}</button>
+        <button key={key} type="button" disabled={disabled}
+          onClick={() => onLetter(tokens.get(key))}>{tokens.get(key)}</button>
       ))}
     </div>
   );

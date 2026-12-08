@@ -1,6 +1,6 @@
 import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import TracePractice from "./TracePractice";
+import TracePractice, { LetterPad } from "./TracePractice";
 import { DEFAULT_LETTER_PAIRS } from "../utils/letterScheme";
 
 jest.mock("cubing/alg", () => ({}));
@@ -18,13 +18,15 @@ const pressKey = (key) => fireEvent.keyDown(document.body, { key });
 
 afterEach(() => jest.restoreAllMocks());
 
-it("shows the alphabet in order and advances on a correct tap without opening an input", () => {
+it("offers four rows of six assigned Speffz letters and advances immediately on a correct tap", () => {
   render(<TracePractice />);
   expect(screen.queryByRole("textbox")).toBeNull();
   const keys = pad().getAllByRole("button");
-  expect(keys.map((key) => key.textContent).join("")).toBe("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-  expect(pad().getByRole("button", { name: "Y" }).disabled).toBe(true);
-  expect(pad().getByRole("button", { name: "Z" }).disabled).toBe(true);
+  const letters = keys.map((key) => key.textContent);
+  expect(letters).toHaveLength(24);
+  expect([0, 6, 12, 18].map((i) => letters.slice(i, i + 6).join("")))
+    .toEqual(["ABCDEF", "GHIJKL", "MNOPQR", "STUVWX"]);
+  expect(keys.every((key) => !key.disabled)).toBe(true);
 
   const originalSlot = currentSlot();
   tapLetter(answer() === "A" ? "B" : "A");
@@ -35,6 +37,19 @@ it("shows the alphabet in order and advances on a correct tap without opening an
   expect(screen.getByText("0/1 first try")).toBeTruthy();
   tapLetter(answer());
   expect(screen.getByText("1/2 first try")).toBeTruthy();
+});
+
+it("keeps one active key for each distinct configured label, preserving its spelling", () => {
+  const onLetter = jest.fn();
+  const letters = ["Z", "Y", "y", "É", "E\u0301", "Sea", "戸", " "];
+  const view = render(<LetterPad letters={letters} onLetter={onLetter} />);
+  expect(pad().getAllByRole("button")).toHaveLength(5);
+  for (const letter of ["Z", "Y", "É", "Sea", "戸"]) {
+    tapLetter(letter);
+    expect(onLetter).toHaveBeenLastCalledWith(letter);
+  }
+  view.rerender(<LetterPad letters={["C", "D"]} onLetter={onLetter} />);
+  expect(pad().getAllByRole("button").map((key) => key.textContent)).toEqual(["C", "D"]);
 });
 
 it("follows the indicated sticker from the configured buffer after revealing a target", () => {
@@ -55,7 +70,7 @@ it("follows the indicated sticker from the configured buffer after revealing a t
   expect(currentSlot()).toBe("RU");
 });
 
-it.each(["Sea", "戸", "Z"])("accepts the configured sticker label %s in a single tap", (label) => {
+it.each(["Sea", "戸", "Y", "Z"])("accepts the configured sticker label %s in a single tap", (label) => {
   jest.spyOn(Math, "random").mockReturnValue(.2); // Select the UF sticker.
   render(<TracePractice settings={{ LETTER_PAIRS_DICT: JSON.stringify({ UF: label }) }} />);
   expect(currentSlot()).toBe("UF");

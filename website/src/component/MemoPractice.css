@@ -28,3 +28,66 @@
 .memo_count { text-align: center; font-variant-numeric: tabular-nums; }
 .memo_audit_link { display: block; margin: .45rem auto 0; color: var(--text-dim); font-size: .875rem; }
 .memo_practice :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+@media (max-width: 659px) and (max-height: 700px) and (orientation: portrait) {
+  .drill_screen.view_panel:not(.drill_screen_active):has(.memo_practice .trace_letter_pad) {
+    padding-top: .45rem;
+    row-gap: .45rem;
+  }
+  .memo_practice:has(.trace_letter_pad) .memo_controls label { gap: 2px; line-height: 1.15; }
+  .memo_practice:has(.trace_letter_pad) .memo_controls select { min-height: 40px; }
+  .memo_practice .trace_answer_panel > .trace_result {
+    grid-area: 1 / 2;
+    justify-content: center;
+    min-height: 0;
+    padding: 0;
+  }
+  .memo_card:has(.memo_pair_answer) { padding-top: .55rem; }
+  .memo_card:has(.memo_pair_answer) .memo_cue { margin: .3rem 0; }
+  .memo_pair_answer { margin-top: 0; }
+}
+
+@media (min-width: 540px) and (max-height: 500px) and (orientation: landscape) {
+  .drill_screen.view_panel:not(.drill_screen_active):has(.memo_practice .trace_letter_pad) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    padding: .35rem clamp(.6rem, 2vw, 1.25rem);
+    gap: .25rem .7rem;
+    align-items: center;
+  }
+  .drill_screen:has(.memo_practice .trace_letter_pad) .drill_type_picker,
+  .memo_practice:has(.trace_letter_pad) > *,
+  .memo_card:has(.memo_pair_answer) > * { grid-column: 1; }
+  .memo_practice:has(.trace_letter_pad),
+  .memo_practice .trace_exercise,
+  .memo_card:has(.memo_pair_answer) { display: contents; }
+  .memo_practice .trace_cube { grid-column: 1; }
+  .memo_practice .trace_answer_panel, .memo_card .memo_pair_answer {
+    grid-column: 2;
+    grid-row: 1 / span 4;
+    align-self: start;
+    width: min(100%, 24rem);
+    margin: 0 auto;
+  }
+  .memo_pair_answer .trace_letter_pad { margin-inline: auto; }
+  .memo_practice:has(.trace_letter_pad) .memo_controls label { gap: 2px; line-height: 1.1; }
+  .memo_practice:has(.trace_letter_pad) .memo_controls select {
+    min-height: 36px;
+    padding-inline: .3rem;
+    font-size: .88rem;
+  }
+  .memo_card:has(.memo_pair_answer) .memo_cue { margin: 0; font-size: clamp(1.65rem, 5vw, 2.65rem); }
+  .memo_card:has(.memo_pair_answer) > .memo_link,
+  .memo_response, .memo_response button { min-height: 36px; }
+  .memo_practice:has(.trace_letter_pad) .memo_audit_link { margin-top: 0; }
+}
+
+@media (min-width: 540px) and (max-height: 350px) and (orientation: landscape) {
+  .drill_screen.view_panel:not(.drill_screen_active):has(.memo_practice .trace_letter_pad) {
+    gap: .15rem .55rem;
+    padding-block: .15rem;
+  }
+  .drill_screen:has(.memo_practice .trace_letter_pad) .drill_setup_modes button {
+    min-height: 32px; padding-inline: .35rem; font-size: .85rem;
+  }
+  .memo_practice .trace_cube_controls button { min-height: 32px; }
+}
