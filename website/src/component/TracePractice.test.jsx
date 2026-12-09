@@ -39,6 +39,47 @@ it("offers four rows of six assigned Speffz letters and advances immediately on 
   expect(screen.getByText("1/2 first try")).toBeTruthy();
 });
 
+it("marks each rejected tap or hardware letter, keeps reveal available and accepts the next correct input", () => {
+  render(<TracePractice />);
+  const start = currentSlot();
+  const correct = answer();
+  const wrong = correct === "A" ? "B" : "A";
+  const key = pad().getByRole("button", { name: wrong });
+  tapLetter(wrong);
+  const firstMark = key.querySelector(".trace_key_error");
+  expect(firstMark).toBeTruthy();
+  pressKey(wrong.toLowerCase());
+  expect(pad().getByRole("button", { name: wrong })).toBe(key);
+  expect(key.querySelector(".trace_key_error")).not.toBe(firstMark);
+  expect(screen.getByText("Try again").textContent).toContain("attempt 2");
+  expect(currentSlot()).toBe(start);
+  fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
+  expect(key.hasAttribute("data-rejected")).toBe(false);
+  tapLetter(wrong);
+  expect(screen.getByText(start + " · " + correct)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Next" }).disabled).toBe(false);
+  tapLetter(correct);
+  expect(currentSlot()).not.toBe(start);
+  expect(key.hasAttribute("data-rejected")).toBe(false);
+  expect(screen.getByText("0/1 first try")).toBeTruthy();
+});
+
+it("retains the home-position cue and marked slot on a full-scramble cycle-break miss", () => {
+  render(<TracePractice />);
+  fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
+  // Swap two non-buffer corner pieces so this scramble opens with a cycle break.
+  jest.spyOn(Math, "random").mockReturnValue(.999).mockReturnValueOnce(.8);
+  fireEvent.click(screen.getByRole("button", { name: "Untimed" }));
+  const slot = currentSlot();
+  const correct = DEFAULT_LETTER_PAIRS[slot];
+  tapLetter(correct === "A" ? "B" : "A");
+  expect(currentSlot()).toBe(slot);
+  expect(screen.getByText(/Cycle break ·/)).toBeTruthy();
+  expect(screen.getByText("Try position again")).toBeTruthy();
+  tapLetter(correct);
+  expect(screen.getByRole("group", { name: "Letter pad" }).querySelector("[data-rejected]")).toBeNull();
+});
+
 it("keeps one active key for each distinct configured label, preserving its spelling", () => {
   const onLetter = jest.fn();
   const letters = ["Z", "Y", "y", "É", "E\u0301", "Sea", "戸", " "];

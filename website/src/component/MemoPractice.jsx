@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { buildMemoDeck, memoKey, nextMemoCard, rateMemoCard, readMemoReviews, writeMemoReviews } from "../utils/memoDrill";
 import { getDrillTargetGroups } from "../utils/drillTargets";
 import { createTraceRound, getTracePairs } from "../utils/traceTrainer";
-import { LetterPad, useLetterKeys } from "./TracePractice";
+import { LetterPad, useLetterKeys, useLetterRejection } from "./TracePractice";
 import MemoTracePrompt from "./MemoTracePrompt";
 import "./MemoPractice.css";
 
@@ -13,24 +13,48 @@ const ratings = [["missed", "Missed"], ["hesitated", "Hesitated"], ["instant", "
 function ReverseAnswer({ card, settings, onAnswer }) {
   const root = useRef(null);
   const [first, setFirst] = useState("");
+  const [rejection, rejectLetter] = useLetterRejection();
   const letters = useMemo(() => getDrillTargetGroups(card.phase, settings, { includeBuffer: true })
     .flatMap((g) => g.stickers.map((s) => s.letter)), [card.phase, settings]);
-  function submit(value) {
-    const correct = card.mappings.some((m) => m.pair === memoKey(value));
-    onAnswer(correct ? "Correct" : "Incorrect");
+
+  function accepts(pair) {
+    return card.mappings.some((mapping) => mapping.pair === memoKey(pair));
   }
+
   function enter(letter) {
-    if (!first) setFirst(letter);
-    else submit(first + letter);
+    if (!letters.some((token) => memoKey(token) === memoKey(letter))) {
+      rejectLetter(letter);
+      return;
+    }
+    if (first) {
+      if (accepts(first + letter)) onAnswer("Correct");
+      else rejectLetter(letter);
+    } else if (letters.some((second) => accepts(letter + second))) {
+      setFirst(letter);
+      rejectLetter(null);
+    } else {
+      rejectLetter(letter);
+    }
   }
-  const [typed, clearTyped] = useLetterKeys({ letters, containerRef: root, onLetter: enter, onPasteAnswer: submit });
+
+  function paste(value) {
+    if (accepts(value)) onAnswer("Correct");
+    else enter(value.trim());
+  }
+
+  const [typed, clearTyped] = useLetterKeys({ letters, containerRef: root, onLetter: enter, onPasteAnswer: paste });
   return (
     <div className="memo_pair_answer" ref={root}>
       <div className="memo_response">
         <span aria-label="Your pair" aria-live="polite">{[first || "＿", typed || "＿"].join(" ")}</span>
-        {first && <button type="button" aria-label="Undo first letter" onClick={() => { setFirst(""); clearTyped(); }}>Undo</button>}
+        {rejection && <span className="trace_missed" role="status">Try again
+          <span className="trace_feedback_detail"> {rejection.letter}, attempt {rejection.attempt}.</span>
+        </span>}
+        {first && <button type="button" aria-label="Undo first letter" onClick={() => {
+          setFirst(""); rejectLetter(null); clearTyped();
+        }}>Undo</button>}
       </div>
-      <LetterPad letters={letters} onLetter={(letter) => { clearTyped(); enter(letter); }} />
+      <LetterPad letters={letters} rejection={rejection} onLetter={(letter) => { clearTyped(); enter(letter); }} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import TraceCube from "./TraceCube";
 import { TraceClock, FullTraceResult } from "./FullTraceResult";
 import { getDrillTargetGroups } from "../utils/drillTargets";
@@ -14,18 +14,28 @@ const modes = [
 
 const normalize = (value) => value.trim().normalize("NFC").toUpperCase();
 
-export function LetterPad({ letters, onLetter, disabled = false }) {
+export function useLetterRejection() {
+  return useReducer((previous, letter) => letter
+    ? { letter, attempt: (previous?.attempt || 0) + 1 }
+    : null, null);
+}
+
+export function LetterPad({ letters, onLetter, disabled = false, rejection = null }) {
   const tokens = new Map();
   for (const letter of letters) {
     const key = normalize(letter);
     if (key && !tokens.has(key)) tokens.set(key, letter);
   }
   const keys = Array.from(tokens.keys()).sort((a, b) => a.localeCompare(b));
+  const rejectedKey = rejection ? normalize(rejection.letter) : null;
   return (
     <div className="trace_letter_pad" role="group" aria-label="Letter pad">
       {keys.map((key) => (
-        <button key={key} type="button" disabled={disabled}
-          onClick={() => onLetter(tokens.get(key))}>{tokens.get(key)}</button>
+        <button key={key} type="button" disabled={disabled} data-rejected={key === rejectedKey || undefined}
+          onClick={() => onLetter(tokens.get(key))}>
+          {tokens.get(key)}
+          {key === rejectedKey && <span className="trace_key_error" aria-hidden="true" key={rejection.attempt} />}
+        </button>
       ))}
     </div>
   );
@@ -102,7 +112,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   const [position, setPosition] = useState(0);
   const [feedback, setFeedback] = useState("");
   const [revealed, setRevealed] = useState(false);
-  const [missed, setMissed] = useState(false);
+  const [rejection, rejectLetter] = useLetterRejection();
   const [score, setScore] = useState({ firstTry: 0, total: 0 });
   const [startedAt, setStartedAt] = useState(null);
   const [cornerSplit, setCornerSplit] = useState(0);
@@ -133,7 +143,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
     setPosition(0);
     setFeedback("");
     setRevealed(false);
-    setMissed(false);
+    rejectLetter(null);
     setScore({ firstTry: 0, total: 0 });
     setStartedAt(withTimer ? now : null);
     setCornerSplit(0);
@@ -146,12 +156,12 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
     const next = position + count;
     const complete = next === round.targets.length;
     const shown = round.targets.slice(complete && !full ? 0 : position, next).map(({ letter }) => letter).join(" ");
-    const firstTry = count - (missed || revealed || skipped ? 1 : 0);
+    const firstTry = count - (rejection || revealed || skipped ? 1 : 0);
     setScore((previous) => ({ firstTry: previous.firstTry + firstTry, total: previous.total + count }));
     setFeedback(skipped ? `Shown · ${step.letter}` : !identify && complete ? `${shown} · Complete` : `${shown} ✓`);
     clearTyped();
     setRevealed(false);
-    setMissed(false);
+    rejectLetter(null);
     if (full) {
       if (timed && position < corners && next >= corners) setCornerSplit(now - startedAt);
       if (complete) setFinishedAt(now);
@@ -176,9 +186,8 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
         return;
       }
     }
-    setMissed(true);
+    rejectLetter(value);
     clearTyped();
-    setFeedback("Try again");
   }
 
   function handleReveal() {
@@ -186,7 +195,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
       advance(1, true);
     } else {
       clearTyped();
-      setMissed(true);
+      rejectLetter(null);
       setRevealed(true);
       setFeedback(`${step.sticker} · ${step.letter}`);
     }
@@ -215,6 +224,8 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   let progress = `${round.buffer} buffer · ${position + 1} of ${round.targets.length}`;
   if (identify) progress = pieceType === "edge" ? "Edge sticker" : "Corner sticker";
   if (full) progress = `${phaseName} · ${phasePosition + 1} of ${phase.targets.length}`;
+  let cue = step.isCycleBreak && !revealed ? "name position" : feedback;
+  if (rejection && !revealed) cue = step.isCycleBreak ? "Try position again" : "Try again";
 
   return (
     <div className="trace_exercise" data-timed={timed} ref={exercise} tabIndex={-1} role="group" aria-label="Trace exercise">
@@ -244,12 +255,15 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
             ))}
           </div>
         )}
-        <LetterPad letters={letters} onLetter={checkAnswer} />
+        <LetterPad letters={letters} onLetter={checkAnswer} rejection={rejection} />
         <div className="trace_result">
-          <span className={missed && !revealed ? "trace_feedback trace_missed" : "trace_feedback"}
+          <span className={rejection ? "trace_feedback trace_missed" : "trace_feedback"}
             role="status" aria-live="polite" aria-atomic="true">
-            {step.isCycleBreak && !revealed && <span className="trace_break_cue">Cycle break · </span>}
-            {typed || (step.isCycleBreak && !missed ? "name position" : feedback)}
+            {step.isCycleBreak && <span className="trace_break_cue">Cycle break · </span>}
+            {typed || cue}
+            {rejection && <span className="trace_feedback_detail">
+              {revealed ? " Try again." : ""} {rejection.letter}, attempt {rejection.attempt}.
+            </span>}
           </span>
           {full ? <button type="button" className="trace_restart" onClick={() => setRound(null)}>Restart</button>
             : score.total > 0 && <span className="trace_score">{score.firstTry}/{score.total} first try</span>}

@@ -62,3 +62,35 @@ it("shows an empty state before grading when the selected piece type has no word
   await view.findByText("No memo words saved for these pieces.");
   expect(view.queryByRole("group", { name: "Rate recall" })).toBeNull();
 });
+
+it("lets you correct either letter of a reverse answer without losing the prompt or a valid first letter", async () => {
+  const view = render(<MemoPractice loadEntries={async () => [row("AB", "Abe"), row("DC", "Abe")]} />);
+  choose(view, "reverse");
+  await view.findByRole("heading", { name: "Abe" });
+  const pad = within(view.getByRole("group", { name: "Letter pad" }));
+  press(pad, "X");
+  expect(view.getByLabelText("Your pair").textContent).not.toContain("X");
+  press(pad, "D"); press(pad, "B");
+  expect(view.getByLabelText("Your pair").textContent).toContain("D");
+  expect(view.queryByRole("group", { name: "Rate recall" })).toBeNull();
+  expect(Object.keys(readMemoReviews())).toHaveLength(0);
+  press(pad, "C");
+  expect(view.getByRole("group", { name: "Rate recall" })).toBeTruthy();
+  expect(view.getByText("AB / DC")).toBeTruthy();
+});
+
+it("preserves a custom first sticker on a miss and still allows Undo and Show pair", async () => {
+  const settings = { LETTER_PAIRS_DICT: { UB: "Åb", UR: "海" } };
+  const view = render(<MemoPractice settings={settings} loadEntries={async () => [row("ÅB海", "Ocean")]} />);
+  choose(view, "reverse");
+  await view.findByRole("heading", { name: "Ocean" });
+  const pad = within(view.getByRole("group", { name: "Letter pad" }));
+  press(pad, "Åb"); press(pad, "X");
+  expect(view.getByLabelText("Your pair").textContent).toContain("Åb");
+  press(view, "Undo first letter");
+  press(pad, "海");
+  expect(view.getByText("Try again")).toBeTruthy();
+  press(view, "Show pair");
+  expect(view.getByText("ÅB海")).toBeTruthy();
+  expect(view.queryByRole("group", { name: "Letter pad" })).toBeNull();
+});
