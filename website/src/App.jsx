@@ -1994,7 +1994,6 @@ class App extends React.Component {
     const parseSettings = { ...this.state.parse_settings };
     this.setState({
       solveRecommendationLoading: true,
-      solveRecommendation: null,
       solveRecommendationError: null,
     });
 
@@ -9646,7 +9645,7 @@ class App extends React.Component {
                       {this.state.solveRecommendationLoading || this.state.solveRecommendation || this.state.solveRecommendationError ? (
                         <div className="solve_recommendation_box">
                           <div className="reconstruction_phase_title">Recommended Solve</div>
-                          {this.state.solveRecommendationLoading ? (
+                          {this.state.solveRecommendationLoading && !this.state.solveRecommendation ? (
                             <div className="solve_recommendation_status">Calculating…</div>
                           ) : this.state.solveRecommendationError ? (
                             <div className="solve_recommendation_status solve_recommendation_error">
@@ -9670,28 +9669,29 @@ class App extends React.Component {
                                       >
                                         {pair.map((target, targetIndex) =>
                                           target.isCycleBreak ? (
-                                            <select
+                                            <span
                                               key={`${pieceType}-cycle-break-${target.cycleBreakIndex}`}
                                               className="solve_recommendation_cycle_break"
-                                              value={target.sticker}
-                                              aria-label={`Change ${pieceType} cycle break ${target.letter}`}
-                                              onChange={(event) =>
-                                                this.handleSolveRecommendationCycleBreakChange(
-                                                  pieceType,
-                                                  target.cycleBreakIndex,
-                                                  event.target.value
-                                                )
-                                              }
                                             >
-                                              {(Array.isArray(target.choices) ? target.choices : []).map((choice) => (
-                                                <option
-                                                  key={`${pieceType}-${target.cycleBreakIndex}-${choice.sticker}`}
-                                                  value={choice.sticker}
-                                                >
-                                                  {choice.letter}
-                                                </option>
-                                              ))}
-                                            </select>
+                                              <select
+                                                value={target.sticker}
+                                                aria-label={`Change ${pieceType} cycle break ${target.letter}`}
+                                                onChange={(event) =>
+                                                  this.handleSolveRecommendationCycleBreakChange(
+                                                    pieceType,
+                                                    target.cycleBreakIndex,
+                                                    event.target.value
+                                                  )
+                                                }
+                                              >
+                                                {target.choices.map((choice) => (
+                                                  <option key={choice.sticker} value={choice.sticker}>
+                                                    {choice.letter}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                              <span aria-hidden="true">{target.letter}</span>
+                                            </span>
                                           ) : (
                                             <span
                                               key={`${pieceType}-target-${pairIndex}-${targetIndex}`}

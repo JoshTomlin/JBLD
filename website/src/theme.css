@@ -568,18 +568,8 @@ body {
   color: var(--text-soft);
 }
 
-.solve_recommendation_target {
-  color: var(--text-soft)!important;
-  font-weight: 500!important;
-}
-
 .solve_recommendation_cycle_break {
   color: var(--warn);
-  background: transparent;
-  border: 1px solid var(--warn);
-  font-weight: 600;
-  min-height: 36px;
-  width: 34px;
 }
 
 .solve_recommendation_note {

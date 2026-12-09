@@ -192,4 +192,57 @@ describe("solveRecommender", () => {
     );
     expect(result.solved).toBe(true);
   });
+
+  it("offers only still-displaced edges after an alternate break changes the cycle order", () => {
+    const pieces = ["UF", "UR", "UB", "UL", "DF", "DR", "DB", "DL", "FR", "FL"];
+    const slotMap = solvedMapForPieces(pieces);
+    placePiece(slotMap, "UF", "UR");
+    placePiece(slotMap, "UR", "UB");
+    placePiece(slotMap, "UB", "UF");
+    placePiece(slotMap, "UL", "DF");
+    placePiece(slotMap, "DF", "UL");
+    placePiece(slotMap, "DR", "DB");
+    placePiece(slotMap, "DB", "DR");
+    placePiece(slotMap, "DL", "DL", 1);
+    placePiece(slotMap, "FR", "FR", 1);
+
+    const result = traceMemoTargetsFromSlotMap({
+      slotMap,
+      buffer: "UF",
+      pieces,
+      cycleBreakPreferences: ["UL", "DR"],
+      // Enter the DR/DB cycle first, then request a sticker from that finished cycle.
+      cycleBreakOverrides: ["RD", "DB"],
+    });
+
+    const available = result.cycleBreakDetails.map(({ choices }) => choices.map(({ sticker }) => sticker).sort());
+    expect(available).toEqual([
+      ["UL", "LU", "DF", "FD", "DR", "RD", "DB", "BD"].sort(),
+      ["UL", "LU", "DF", "FD"].sort(),
+    ]);
+    expect(result.cycleBreaks).toEqual(["RD", "UL"]);
+    expect(result.remainingSlotMap).toEqual({
+      ...solvedMapForPieces(pieces), DL: "LD", LD: "DL", FR: "RF", RF: "FR",
+    });
+  });
+
+  it("traces from a canonical corner buffer before offering the remaining displaced corners", () => {
+    const pieces = ["UFR", "URB", "UBL", "ULF", "DRF", "DFL", "DLB", "DBR"];
+    const slotMap = solvedMapForPieces(pieces);
+    placePiece(slotMap, "URB", "ULF");
+    placePiece(slotMap, "ULF", "UBL");
+    placePiece(slotMap, "UBL", "URB");
+    placePiece(slotMap, "DRF", "DFL");
+    placePiece(slotMap, "DFL", "DRF");
+    placePiece(slotMap, "DLB", "DLB", 1);
+    placePiece(slotMap, "DBR", "DBR", 2);
+
+    const result = traceMemoTargetsFromSlotMap({ slotMap, buffer: "UBR", pieces });
+
+    expect(result.targetDetails.slice(0, 2).map(({ sticker }) => sticker)).toEqual(["ULF", "UBL"]);
+    expect(result.cycleBreakDetails).toHaveLength(1);
+    const choices = result.cycleBreakDetails[0].choices.map(({ sticker }) => sticker);
+    expect(choices.sort()).toEqual(["DRF", "RFD", "FDR", "DFL", "FLD", "LDF"].sort());
+    expect(result.solved).toBe(true);
+  });
 });

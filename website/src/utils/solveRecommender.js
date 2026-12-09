@@ -238,13 +238,16 @@ function selectCycleBreakOverride(candidates, requestedOverride, letterPairs) {
 
 export function traceMemoTargetsFromSlotMap({
   slotMap,
-  buffer,
+  buffer: configuredBuffer,
   pieces,
   letterPairs = {},
   cycleBreakPreferences = defaultCycleBreakLetters,
   cycleBreakOverrides = [],
 }) {
   const stickers = pieces.flatMap(stickersForPiece);
+  // Settings use names like UBR, while the slot map uses Reid's URB for that sticker.
+  const bufferName = toCanonicalStickerName(String(configuredBuffer || "").trim().toUpperCase());
+  const buffer = stickers.find((sticker) => toCanonicalStickerName(sticker) === bufferName) || pieces[0];
   let workingMap = { ...slotMap };
   const targets = [];
   const targetDetails = [];

@@ -673,6 +673,12 @@ describe("solve details view data", () => {
     expect(recommendation.queryByText(/^(Flips|Twists|Parity)$/)).toBeNull();
     const cycleBreak = recommendation.getByRole("combobox", { name: /change edges cycle break/i });
     expect(cycleBreak.hasAttribute("title")).toBe(false);
+    expect(cycleBreak.parentElement.querySelector('[aria-hidden="true"]').textContent).toBe("A");
+    expect(Array.from(cycleBreak.options, (option) => option.value)).toEqual(["UR", "UB"]);
+    cycleBreak.focus();
+    app.state.solveRecommendationLoading = true;
+    view.rerender(app.desktop_layout());
+    expect(document.activeElement).toBe(cycleBreak);
     fireEvent.change(cycleBreak, { target: { value: "UB" } });
 
     expect(app.state.solveRecommendationCycleBreakOverrides).toEqual({
@@ -702,11 +708,15 @@ describe("solve details view data", () => {
     };
     const solve = { id: "solve-1", scramble: "R U" };
     const overrides = { edges: ["UB"], corners: [] };
+    const previousRecommendation = { edgePairs: ["CB"], cornerPairs: [] };
+    app.state.solveRecommendation = previousRecommendation;
     buildRecommendedSolve.mockReturnValue({ edgePairs: ["AB"], cornerPairs: [] });
 
     app.scheduleSolveRecommendation(solve, overrides);
+    expect(app.state.solveRecommendation).toBe(previousRecommendation);
     jest.runOnlyPendingTimers();
 
+    expect(app.state.solveRecommendation.edgePairs).toEqual(["AB"]);
     expect(buildRecommendedSolve).toHaveBeenCalledWith(
       solve,
       expect.any(Object),
