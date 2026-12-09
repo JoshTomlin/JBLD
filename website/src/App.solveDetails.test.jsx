@@ -837,6 +837,13 @@ describe("solve details view data", () => {
     expect(app.getAlgReviewTargetAlgCandidates({ ...entry, alg: "[R," })).toEqual([]);
   });
 
+  it("uses only the corrected cycle when resuming an old NE card", () => {
+    const app = new App();
+    const saved = { piece_type: "edge", case_code: "NE",
+      description: "[L' F' : [E , L2]]", alg: "L' F' E L2 E' L2 F L" };
+    expect(app.getAlgReviewTargetAlgCandidates(saved)).toEqual(["L' F' L2 E L2 E' F L"]);
+  });
+
   it("shows the authored alg first when a different algorithm is saved with a comm", () => {
     const app = new App();
     const entry = { description: "M2 : (U M U M')2", alg: "R U R'" };

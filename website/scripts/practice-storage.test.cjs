@@ -152,30 +152,45 @@ test("migrates fallback algorithm edits without overwriting later database edits
   }
 });
 
-test("repairs truncated comms on upgrade and when restoring an older library", async () => {
+test("repairs old library algorithms on upgrade and restore while preserving personal edits", async () => {
   const db = new PGlite();
   const original = {
     id: "edge-sm", piece_type: "edge", case_code: "SM", description: "M2' : (U M U M')2",
     alg: "M2' U M U M' U M U M", memo_word: "Sam", notes: "Use my M slice",
     alternate_algs: ["R U R'"], last_seen_at: "2026-10-11T08:00:00.000Z",
   };
-  const edited = { ...original, id: "edge-ms", case_code: "MS", alg: "R2 U2 R2" };
+  const oldNE = { ...original, id: "imported-ne", case_code: "NE",
+    description: "[L' F' : [E , L2]]", alg: "L' F' E L2 E' L2 F L", memo_word: "My NE" };
+  const correctedNE = { description: "[L' F' : [L2 , E]]", alg: "L' F' L2 E L2 E' F L" };
+  const edited = { ...original, id: "edge-ma", case_code: "MA", description: "[U M U' : [M , U2]]", alg: "R2 U2 R2" };
+  const myNotation = { ...original, id: "edge-ou", case_code: "OU", description: "My setup", alg: "R' F E R2 E' R2 F' R" };
   try {
     const before = loadStorageModule(db);
-    await before.importAlgLibraryEntries([original, edited], { strict: true });
+    await before.importAlgLibraryEntries([original, oldNE, edited, myNotation], { strict: true });
     await db.query("UPDATE alg_library_entries SET alg = $1, expanded_alg = $1 WHERE id = $2", ["M2'", original.id]);
-    await db.exec("DELETE FROM app_meta WHERE key = 'repaired_library_notation_v1'");
+    await db.query("UPDATE alg_library_entries SET description = $1, comm_notation = $1, alg = $2, expanded_alg = $2 WHERE id = $3",
+      [oldNE.description, oldNE.alg, oldNE.id]);
+    await db.query("UPDATE alg_library_entries SET description = $1 WHERE id = $2", [edited.description, edited.id]);
+    await db.query("UPDATE alg_library_entries SET alg = $1 WHERE id = $2", [myNotation.alg, myNotation.id]);
+    await db.exec("DELETE FROM app_meta WHERE key = 'repaired_library_algorithms_v2'");
     const oldRows = await before.getBackupAlgLibraryEntries();
 
     const upgraded = loadStorageModule(db);
     const fixedRows = await upgraded.getBackupAlgLibraryEntries();
-    assert.deepEqual(fixedRows, oldRows.map((row) => row.id === original.id ? { ...row, alg: original.alg } : row));
+    assert.deepEqual(fixedRows, oldRows.map((row) => {
+      if (row.id === original.id) return { ...row, alg: original.alg };
+      if (row.id === oldNE.id) return { ...row, ...correctedNE };
+      if (row.id === edited.id) return { ...row, description: "[U M U' : [M' , U2]]" };
+      if (row.id === myNotation.id) return { ...row, alg: "R' F' E R2 E' R2 F R" };
+      return row;
+    }));
     const { rows: [{ expanded_alg }] } = await db.query("SELECT expanded_alg FROM alg_library_entries WHERE id = $1", [original.id]);
     assert.equal(expanded_alg, original.alg);
 
     await upgraded.restoreBackupToDatabase({ sessions: [], algLibraryEntries: oldRows });
     const { entries } = await upgraded.getAlgLibraryEntries();
     assert.equal(entries.find((row) => row.id === original.id).alg, original.alg);
+    assert.equal(entries.find((row) => row.id === oldNE.id).description, correctedNE.description);
     assert.equal(entries.find((row) => row.id === edited.id).alg, edited.alg);
   } finally {
     await db.close();

@@ -1,6 +1,6 @@
 import { isDnfValue } from "./solveAverages";
 import { pgliteVersion } from "../data/databaseRuntime";
-import { repairLegacyExpandedAlg } from "./algLibraryNotation";
+import { repairStoredLibraryCase } from "./algLibraryNotation";
 import {
   getAlgLibraryCaseLookupCodes,
   getDefaultAlgLibraryMemoWord,
@@ -230,8 +230,7 @@ function normalizeAlgLibraryEntry(entry = {}) {
     row_index:
       Number.isFinite(Number(entry.row_index ?? entry.rowIndex)) ? Number(entry.row_index ?? entry.rowIndex) : null,
     case_code: caseCode,
-    description,
-    alg: repairLegacyExpandedAlg(description, alg),
+    ...repairStoredLibraryCase(pieceType, caseCode, description, alg),
     memo_word:
       entry.memo_word ||
       entry.memoWord ||
@@ -791,17 +790,18 @@ async function runMigrations(db) {
     WHERE piece_type IN ('corner_memo', 'edge_memo');
   `);
 
-  const repairKey = "repaired_library_notation_v1";
+  const repairKey = "repaired_library_algorithms_v2";
   const completed = await db.query("SELECT 1 FROM app_meta WHERE key = $1", [repairKey]);
   if (!completed.rows.length) {
     await persistTransaction(db, async (tx) => {
-      const { rows } = await tx.query("SELECT id, description, alg FROM alg_library_entries WHERE alg <> ''");
+      const { rows } = await tx.query("SELECT id, piece_type, case_code, description, alg FROM alg_library_entries");
       for (const row of rows) {
-        const repaired = repairLegacyExpandedAlg(row.description, row.alg);
-        if (repaired !== row.alg) {
+        const repaired = repairStoredLibraryCase(row.piece_type, row.case_code, row.description, row.alg);
+        if (repaired.alg !== row.alg || repaired.description !== row.description) {
           await tx.query(
-            "UPDATE alg_library_entries SET alg = $1, expanded_alg = $1 WHERE id = $2 AND description = $3 AND alg = $4",
-            [repaired, row.id, row.description, row.alg]
+            `UPDATE alg_library_entries SET alg = $1, expanded_alg = $1, description = $2, comm_notation = $2
+             WHERE id = $3 AND description = $4 AND alg = $5`,
+            [repaired.alg, repaired.description, row.id, row.description, row.alg]
           );
         }
       }

@@ -37,7 +37,7 @@ import {
 } from "./utils/solveAverages";
 import { extractRecordedSolveData } from "./utils/extractRecordedSolve";
 import { expandCommNotation, expandLibraryNotation, hasCommNotation } from "./utils/commNotation";
-import { repairLegacyExpandedAlg } from "./utils/algLibraryNotation";
+import { repairStoredLibraryCase } from "./utils/algLibraryNotation";
 import {
   formatAlgLibrarySpecialCaseLabel,
   getAlgLibrarySearchAliases,
@@ -4762,10 +4762,13 @@ class App extends React.Component {
       return [];
     }
 
-    const description = this.normalizeDisplayAlgText(entry.description);
+    const { description, alg } = repairStoredLibraryCase(
+      entry.piece_type || entry.pieceType, entry.case_code || entry.caseCode,
+      this.normalizeDisplayAlgText(entry.description), this.normalizeDisplayAlgText(entry.alg)
+    );
     const sources = [];
-    if (options.includeAlgFallback !== false && entry.alg) {
-      sources.push(repairLegacyExpandedAlg(description, this.normalizeDisplayAlgText(entry.alg)));
+    if (options.includeAlgFallback !== false && alg) {
+      sources.push(alg);
     }
     sources.push(description);
     const candidates = [];
