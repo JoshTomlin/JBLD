@@ -299,7 +299,7 @@
 .trace_start { min-height: 44px; padding: .45rem 1rem; background: var(--accent); color: var(--bg); font-weight: 650; }
 .trace_restart { padding: .18rem .38rem; min-height: 30px; color: var(--text-dim); background: transparent; }
 .trace_start_panel button + button { margin-left: .5rem; }
-.trace_break_cue { color: var(--warn); }
+.trace_break_cue { display: block; color: var(--warn); line-height: 1.15; }
 .trace_summary { width: min(100%, 27rem); margin: 1rem auto 0; }
 .trace_summary h2:focus { outline: none; }
 .trace_total { display: block; font-size: clamp(2rem, 9vw, 3rem); line-height: 1.1; }

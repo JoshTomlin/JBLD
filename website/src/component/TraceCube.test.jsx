@@ -34,7 +34,7 @@ it("marks a cycle break by its ordered home colors and the next trace target by 
 it.each([
   ["edge", "UF", "UF", "BR", { UF: "BR", FU: "RB", BR: "UF", RB: "FU" }, "yellow-green"],
   ["corner", "URB", "UBR", "FDR", { URB: "FDR", RBU: "DRF", BUR: "RFD", FDR: "URB", DRF: "RBU", RFD: "BUR" }, "red-white"],
-])("shows the solved home colours at a %s cycle break and restores the scramble at the same marked slot",
+])("preserves the visible scramble and camera at a %s cycle break and its following target",
   (_pieceType, highlight, cell, occupant, slotMap, orientation) => {
     const props = { highlight, slotMap, orientation };
     const view = render(<TraceCube {...props} />);
@@ -48,9 +48,8 @@ it.each([
     const camera = view.getByRole("img").style.transform;
 
     view.rerender(<TraceCube {...props} locationTarget />);
-    const reference = facelets();
-    for (const [slot, color] of Object.entries(reference)) expect(color).toBe(live[slot[0]]);
-    expect(view.getByRole("img").getAttribute("aria-label")).toContain("Solved reference cube");
+    expect(facelets()).toEqual(live);
+    expect(view.getByRole("img").getAttribute("aria-label")).toContain(`Cycle break at ${highlight}.`);
     expect(mark()).toBe(cell);
     expect(view.getByRole("img").style.transform).toBe(camera);
 

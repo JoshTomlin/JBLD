@@ -81,17 +81,12 @@ export default function TraceCube({ slotMap, highlight, orientation, locationTar
   }, [highlight, slotMap]);
 
   const colors = faceColors(orientation);
-  // During a cycle break the answer is a home position. Show the reference
-  // colours for that prompt and keep the original scrambled map for tracing.
-  const displayedSticker = (slot) => {
-    if (locationTarget) return slot;
-    return slotMap?.[slot] || slotMap?.[alternateCornerOrder(slot)] || slot;
-  };
-  const marked = highlight && displayedSticker(highlight);
+  const occupant = (slot) => slotMap?.[slot] || slotMap?.[alternateCornerOrder(slot)] || slot;
+  const marked = highlight && (locationTarget ? highlight : occupant(highlight));
   const description = !marked
     ? `Cube with ${colors.U} top and ${colors.F} front.`
     : locationTarget
-      ? `Marked home slot on ${Array.from(marked, (face) => colors[face]).join(", then ")}. Solved reference cube with ${colors.U} on top and ${colors.F} in front.`
+      ? `Cycle break at ${highlight}. Marked home slot on ${Array.from(marked, (face) => colors[face]).join(", then ")}. Top center: ${colors.U}. Front center: ${colors.F}.`
       : `Marked sticker: ${colors[marked[0]]}. Other colors on its piece: ${Array.from(marked.slice(1), (face) => colors[face]).join(" and ")}. Top center: ${colors.U}. Front center: ${colors.F}.`;
   const shades = faceShades(view);
   function rotate(yaw, pitch) {
@@ -135,7 +130,7 @@ export default function TraceCube({ slotMap, highlight, orientation, locationTar
             <div key={face} className={`trace_cube_face trace_cube_face_${face}`} aria-hidden="true"
               style={{ "--trace-shade": shades[face] }}>
               {grid.split(" ").map((slot) => (
-                <span key={slot} className="trace_cube_sticker" data-slot={slot} data-color={colors[displayedSticker(slot)[0]]}
+                <span key={slot} className="trace_cube_sticker" data-slot={slot} data-color={colors[occupant(slot)[0]]}
                   data-marked={slot === highlight || alternateCornerOrder(slot) === highlight} />
               ))}
             </div>

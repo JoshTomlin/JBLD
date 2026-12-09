@@ -226,7 +226,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   let progress = `${round.buffer} buffer · ${position + 1} of ${round.targets.length}`;
   if (identify) progress = pieceType === "edge" ? "Edge sticker" : "Corner sticker";
   if (full) progress = `${phaseName} · ${phasePosition + 1} of ${phase.targets.length}`;
-  let cue = step.isCycleBreak && !revealed ? "name position" : feedback;
+  let cue = step.isCycleBreak && !revealed ? "" : feedback;
   if (rejection && !revealed) cue = step.isCycleBreak ? "Try position again" : "Try again";
 
   return (
@@ -242,7 +242,11 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
               </select>
               <span className="trace_chain_buffer">{round.buffer} buffer</span>
             </label>
-          ) : <span>{progress}</span>}
+          ) : (
+            <span>{progress}
+              {step.isCycleBreak && <span className="trace_break_cue">Cycle break · {step.source}</span>}
+            </span>
+          )}
           {timed && <TraceClock startedAt={startedAt} />}
           <button type="button" className="trace_reveal" onClick={handleReveal}>
             {revealed ? "Next" : "Reveal"}
@@ -261,7 +265,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
         <div className="trace_result">
           <span className={rejection && !revealed ? "trace_feedback trace_missed" : "trace_feedback"}
             role="status" aria-live="polite" aria-atomic="true">
-            {step.isCycleBreak && <span className="trace_break_cue">Cycle break · </span>}
+            {step.isCycleBreak && <span className="trace_feedback_detail">Cycle break at {step.source}. </span>}
             {typed || cue}
             {rejection && <span className="trace_feedback_detail">
               {revealed ? " Try again." : ""} {rejection.letter}, attempt {rejection.attempt}.
