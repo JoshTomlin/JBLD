@@ -1,7 +1,7 @@
 import { DEFAULT_LETTER_PAIRS } from "./letterScheme";
 import { toCanonicalStickerName } from "./localCommParser";
 import { reidCornerOrder, reidEdgeOrder } from "./solveRecommender";
-import { createTraceRound, getTracePairs, matchesTraceAnswer } from "./traceTrainer";
+import { advanceFullTrace, createTraceRound, getTracePairs, matchesTraceAnswer, startFullTrace } from "./traceTrainer";
 
 // The trainer constructs legal cube states directly and shares the production
 // sticker mapping/tracing functions. These optional cubing ESM imports are used
@@ -253,4 +253,107 @@ it("handles orientation-only phases and keeps a drill traceable when all permuta
   expect(round.targets).toEqual(edges.targets);
   checkOrbit(round.slotMap, reidEdgeOrder);
   checkOrbit(round.slotMap, reidCornerOrder);
+});
+
+it("starts both phases at the buffer and lets the user choose a different opening edge break", () => {
+  const round = createTraceRound({ mode: "full", random: seededRandom(11) });
+  let session = startFullTrace(round);
+  expect(session.prompt.source).toBe("UFR");
+  while (session.phaseIndex === 0) {
+    const prompt = session.prompt;
+    session = advanceFullTrace(session, prompt.sticker || prompt.choices[0].sticker);
+  }
+  // The UF buffer is flipped in place: recognise the FU occupant first.
+  expect(session.prompt).toMatchObject({ kind: "trace", buffer: "UF", source: "UF", sticker: "FU", closesBuffer: true });
+  expect(advanceFullTrace(session, "UF")).toBe(session);
+  session = advanceFullTrace(session, "FU");
+  expect(session.phases[1].targets).toEqual([]);
+  expect(session.prompt.kind).toBe("break");
+  expect(advanceFullTrace(session, "FU")).toBe(session);
+  const preferred = round.phases[1].targets[0].sticker;
+  expect(preferred).toBe("UR");
+  expect(session.prompt.suggestedSticker).toBe(preferred);
+  const otherFace = "RU";
+  expect(session.prompt.choices).toContainEqual({ sticker: otherFace, letter: DEFAULT_LETTER_PAIRS.RU });
+  session = advanceFullTrace(session, otherFace);
+  expect(session.phases[1].targets).toEqual([expect.objectContaining({ sticker: otherFace, isCycleBreak: true })]);
+  expect(session.prompt).toMatchObject({ kind: "trace", source: otherFace, sticker: round.slotMap[otherFace] });
+  expect(session.slotMap).toBe(round.slotMap);
+});
+
+it("asks for a buffer sticker even when an orientation-only phase has no memo targets", () => {
+  const round = createTraceRound({ mode: "full", random: () => 0.999 });
+  const session = startFullTrace(round);
+  expect(session.phases[0].targetCount).toBe(0);
+  expect(session.prompt.closesBuffer).toBe(true);
+  const edges = advanceFullTrace(session, round.slotMap[session.phases[0].buffer]);
+  expect(edges.phaseIndex).toBe(1);
+  expect(edges.phases[0].targets).toEqual([]);
+  expect(edges.phases[0].orientationLetters).toEqual(round.phases[0].orientationLetters);
+  expect(edges.prompt.source).toBe(edges.phases[1].buffer);
+});
+
+it("offers every legal break and records a memo which solves the scramble for the chosen path", () => {
+  const labels = Object.fromEntries(Object.keys(DEFAULT_LETTER_PAIRS).map((slot) => [slot, "△" + slot]));
+  const priority = Object.values(labels).reverse();
+  const settings = { EDGES_BUFFER: "BU", CORNER_BUFFER: "RFU", LETTER_PAIRS_DICT: labels, RECOMMENDED_CYCLE_BREAK_PRIORITY: priority };
+  const reorientedClosures = new Set();
+  for (let seed = 0; seed < 12; seed += 1) {
+    const random = seededRandom(seed);
+    const round = createTraceRound({ mode: "full", settings, random });
+    let session = startFullTrace(round);
+    // This independent replay applies each memo shot to a working copy of the
+    // scramble. Its remaining unsolved pieces determine every legal break.
+    const remaining = { ...round.slotMap };
+    for (const [phaseIndex, originalPhase] of round.phases.entries()) {
+      const pieces = originalPhase.pieceType === "corner" ? reidCornerOrder : reidEdgeOrder;
+      const cubies = pieces.map(orientations);
+      const slotsAt = (sticker) => {
+        const slots = cubies.find((cubie) => cubie.includes(sticker));
+        const i = slots.indexOf(sticker);
+        return [...slots.slice(i), ...slots.slice(0, i)];
+      };
+      const buffer = slotsAt(originalPhase.buffer);
+      expect(session.prompt.source).toBe(buffer[0]);
+      let actions = 0;
+      while (session.phaseIndex === phaseIndex) {
+        expect(++actions).toBeLessThan(32);
+        const { prompt } = session;
+        let sticker;
+        if (prompt.kind === "break") {
+          const eligible = cubies.filter((slots) => !slots.includes(buffer[0]) && !slots.includes(remaining[slots[0]])).flat();
+          expect(prompt.choices.map((choice) => choice.sticker).sort()).toEqual(eligible.sort());
+          expect(prompt.choices.every((choice) => choice.letter === labels[choice.sticker])).toBe(true);
+          expect(labels[prompt.suggestedSticker]).toBe(priority.find((label) => eligible.some((id) => labels[id] === label)));
+          sticker = prompt.choices[Math.floor(random() * prompt.choices.length)].sticker;
+        } else {
+          sticker = round.slotMap[prompt.source];
+          expect(prompt.sticker).toBe(sticker);
+          expect(prompt.letter).toBe(labels[sticker]);
+          if (prompt.closesCycle && !prompt.closesBuffer && sticker !== session.cycleStart) {
+            reorientedClosures.add(originalPhase.pieceType);
+          }
+        }
+        session = advanceFullTrace(session, sticker);
+        if (!prompt.closesBuffer) {
+          const target = slotsAt(sticker);
+          for (const [i, b] of buffer.entries()) {
+            const t = target[i];
+            [remaining[b], remaining[t]] = [remaining[t], remaining[b]];
+          }
+        }
+      }
+      const phase = session.phases[phaseIndex];
+      expect(actions).toBe(originalPhase.targets.length + 1);
+      expect(phase.targets).toHaveLength(phase.targetCount);
+      expect(phase.targets.every((target) => !buffer.includes(target.sticker))).toBe(true);
+      expect(cubies.every((slots) => slots.includes(remaining[slots[0]]))).toBe(true);
+      expect(phase.orientationLetters).toEqual(cubies.filter(([s]) => remaining[s] !== s).map(([s]) => labels[s]));
+      const last = phase.targets[phase.targets.length - 1];
+      expect(phase.parityLetter).toBe(round.hasParity ? last.letter : null);
+    }
+    expect(session.prompt).toBeNull();
+    expect(advanceFullTrace(session, "UF")).toBe(session);
+  }
+  expect([...reorientedClosures].sort()).toEqual(["corner", "edge"]);
 });

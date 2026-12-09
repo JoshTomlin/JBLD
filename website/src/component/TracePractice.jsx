@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } 
 import TraceCube from "./TraceCube";
 import { TraceClock, FullTraceResult } from "./FullTraceResult";
 import { getDrillTargetGroups } from "../utils/drillTargets";
-import { createTraceRound, matchesTraceAnswer } from "../utils/traceTrainer";
+import { advanceFullTrace, createTraceRound, matchesTraceAnswer, startFullTrace } from "../utils/traceTrainer";
 import "./TracePractice.css";
 
 const modes = [
@@ -37,6 +37,21 @@ export function LetterPad({ letters, onLetter, disabled = false, rejection = nul
           onClick={() => onLetter(tokens.get(key))}>
           {tokens.get(key)}
           {key === rejectedKey && <span className="trace_key_error" aria-hidden="true" key={rejection.attempt} />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function BreakPicker({ stickers, choices, suggested, onChoose }) {
+  const eligible = new Set(choices.map(({ sticker }) => sticker));
+  const keys = [...stickers].sort((a, b) => normalize(a.letter).localeCompare(normalize(b.letter)));
+  return (
+    <div className="trace_letter_pad trace_break_picker" role="group" aria-label="Choose cycle break">
+      {keys.map(({ id, letter }) => (
+        <button key={id} type="button" disabled={!eligible.has(id)} aria-label={`${letter} · ${id}`}
+          aria-current={id === suggested || undefined} onClick={() => onChoose(id)}>
+          {letter}{eligible.has(id) && <small>{id}</small>}
         </button>
       ))}
     </div>
@@ -120,14 +135,16 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   const [cornerSplit, setCornerSplit] = useState(0);
   const [finishedAt, setFinishedAt] = useState(null);
   const exercise = useRef(null);
-  const step = round?.targets[position];
+  const step = full ? round?.prompt : round?.targets[position];
   const activePiece = step?.pieceType || pieceType;
-  const letters = useMemo(() => getDrillTargetGroups(activePiece, settings, { includeBuffer: true })
-    .flatMap(({ stickers }) => stickers.map(({ letter }) => letter)), [activePiece, settings]);
-  const corners = full && round ? round.phases[0].targets.length : 0;
+  const stickers = useMemo(() => getDrillTargetGroups(activePiece, settings, { includeBuffer: true })
+    .flatMap((group) => group.stickers), [activePiece, settings]);
+  const choosing = step?.kind === "break";
+  const letters = stickers.map(({ letter }) => letter);
   const timed = startedAt !== null;
   const [typed, clearTyped] = useLetterKeys({
-    letters, containerRef, onLetter: checkAnswer, onPasteAnswer: (value) => checkAnswer(value, !timed), disabled: !step,
+    letters: choosing ? step.choices.map(({ letter }) => letter) : letters, containerRef, onLetter: checkAnswer,
+    onPasteAnswer: (value) => checkAnswer(value, !timed), disabled: !step,
   });
 
   const ready = full && !round;
@@ -139,9 +156,9 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   }, [ready]);
 
   function startFull(withTimer) {
-    const scramble = makeRound();
+    const session = startFullTrace(makeRound());
     const now = performance.now();
-    setRound(scramble);
+    setRound(session);
     setPosition(0);
     setFeedback("");
     setRevealed(false);
@@ -149,26 +166,47 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
     setScore({ firstTry: 0, total: 0 });
     setStartedAt(withTimer ? now : null);
     setCornerSplit(0);
-    setFinishedAt(scramble.targets.length ? null : now);
+    setFinishedAt(null);
     clearTyped();
   }
 
-  function advance(count, skipped = false) {
-    const now = full ? performance.now() : null;
-    const next = position + count;
-    const complete = next === round.targets.length;
-    const shown = round.targets.slice(complete && !full ? 0 : position, next).map(({ letter }) => letter).join(" ");
-    const firstTry = count - (rejection || revealed || skipped ? 1 : 0);
-    setScore((previous) => ({ firstTry: previous.firstTry + firstTry, total: previous.total + count }));
-    setFeedback(skipped ? `Shown · ${step.letter}` : !identify && complete ? `${shown} · Complete` : `${shown} ✓`);
+  function resetInput(message) {
+    setFeedback(message);
     clearTyped();
     setRevealed(false);
     rejectLetter(null);
-    if (full) {
-      if (timed && position < corners && next >= corners) setCornerSplit(now - startedAt);
-      if (complete) setFinishedAt(now);
-      setPosition(next);
-    } else if (complete) {
+  }
+
+  function scoreRead(count, skipped) {
+    const firstTry = count - (rejection || revealed || skipped ? 1 : 0);
+    setScore((previous) => ({ firstTry: previous.firstTry + firstTry, total: previous.total + count }));
+  }
+
+  function advanceFull(next, count) {
+    const changedPhase = next.phaseIndex !== round.phaseIndex;
+    if (changedPhase) {
+      const now = performance.now();
+      if (timed && round.phaseIndex === 0) setCornerSplit(now - startedAt);
+      if (!next.prompt) setFinishedAt(now);
+    }
+    setRound(next);
+    setPosition(changedPhase ? 0 : position + count);
+  }
+
+  function chooseBreak(sticker) {
+    const next = advanceFullTrace(round, sticker);
+    if (next === round) return;
+    resetInput("");
+    advanceFull(next, 1);
+  }
+
+  function advanceShort(count, skipped) {
+    const next = position + count;
+    const complete = next === round.targets.length;
+    const shown = round.targets.slice(complete ? 0 : position, next).map(({ letter }) => letter).join(" ");
+    scoreRead(count, skipped);
+    resetInput(skipped ? `Shown · ${step.letter}` : !identify && complete ? `${shown} · Complete` : `${shown} ✓`);
+    if (complete) {
       setRound(makeRound(identify ? step.sticker : undefined));
       setPosition(0);
     } else {
@@ -176,16 +214,38 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
     }
   }
 
-  function checkAnswer(value, allowSequence = false) {
+  function checkAnswer(value, allowSequence = false, skipped = false) {
     if (!value.trim() || !step) return;
-    const phaseEnd = full && position < corners ? corners : round.targets.length;
-    const remaining = allowSequence ? round.targets.slice(position, phaseEnd) : [step];
+    if (choosing) {
+      const matches = step.choices.filter(({ letter }) => matchesTraceAnswer(value, [letter]));
+      if (matches.length === 1) chooseBreak(matches[0].sticker);
+      else resetInput(matches.length ? "Choose the sticker position" : "Choose an available sticker");
+      return;
+    }
     const expected = [];
-    for (const target of remaining) {
-      expected.push(target.letter);
-      if (matchesTraceAnswer(value, expected)) {
-        advance(expected.length);
-        return;
+    if (full) {
+      let next = round;
+      do {
+        const read = next.prompt;
+        expected.push(read.letter);
+        next = advanceFullTrace(next, read.sticker);
+        if (matchesTraceAnswer(value, expected)) {
+          scoreRead(expected.length, skipped);
+          const shown = expected.join(" ");
+          let message = `${shown} ✓`;
+          if (read.closesCycle) message = `${shown} · ${read.closesBuffer ? "Buffer reached" : "Cycle closed"}`;
+          resetInput(skipped ? `Shown · ${shown}` : message);
+          advanceFull(next, expected.length);
+          return;
+        }
+      } while (allowSequence && next.phaseIndex === round.phaseIndex && next.prompt?.kind === "trace");
+    } else {
+      for (const target of allowSequence ? round.targets.slice(position) : [step]) {
+        expected.push(target.letter);
+        if (matchesTraceAnswer(value, expected)) {
+          advanceShort(expected.length, skipped);
+          return;
+        }
       }
     }
     rejectLetter(value);
@@ -193,8 +253,13 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   }
 
   function handleReveal() {
-    if (revealed) {
-      advance(1, true);
+    if (choosing) {
+      clearTyped();
+      setRevealed(true);
+      const suggestion = step.choices.find(({ sticker }) => sticker === step.suggestedSticker);
+      setFeedback(`${suggestion.sticker} · ${suggestion.letter}`);
+    } else if (revealed) {
+      checkAnswer(step.letter, false, true);
     } else {
       clearTyped();
       rejectLetter(null);
@@ -220,18 +285,17 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
       cornerSplit={cornerSplit} onNew={() => setRound(null)} />;
   }
   if (!step) return <p className="trace_practice_empty">No targets available for this letter scheme.</p>;
-  const phase = full ? round.phases[activePiece === "corner" ? 0 : 1] : null;
-  const phasePosition = activePiece === "edge" && full ? position - corners : position;
   const phaseName = activePiece === "corner" ? "Corners" : "Edges";
-  let progress = `${round.buffer} buffer · ${position + 1} of ${round.targets.length}`;
-  if (identify) progress = pieceType === "edge" ? "Edge sticker" : "Corner sticker";
-  if (full) progress = `${phaseName} · ${phasePosition + 1} of ${phase.targets.length}`;
-  let cue = step.isCycleBreak && !revealed ? "" : feedback;
-  if (rejection && !revealed) cue = step.isCycleBreak ? "Try position again" : "Try again";
+  const progress = full ? `${phaseName} · ${position + 1} of ${round.phases[round.phaseIndex].targetCount + 1}`
+    : identify ? (activePiece === "corner" ? "Corner sticker" : "Edge sticker")
+    : `${round.buffer} buffer · ${position + 1} of ${round.targets.length}`;
+  const promptLabel = choosing ? "Choose cycle break" : full && position === 0 ? `${step.buffer} buffer` : "";
+  const suggested = choosing && revealed ? step.suggestedSticker : null;
+  const cue = rejection && !revealed ? "Try again" : feedback;
 
   return (
     <div className="trace_exercise" data-timed={timed} ref={exercise} tabIndex={-1} role="group" aria-label="Trace exercise">
-      <TraceCube slotMap={round.slotMap} highlight={step.source} locationTarget={step.isCycleBreak} orientation={settings.CUBE_OREINTATION} />
+      <TraceCube slotMap={round.slotMap} highlight={suggested || step.source} locationTarget={Boolean(suggested)} orientation={settings.CUBE_OREINTATION} />
       <div className="trace_answer_panel">
         <div className="trace_progress">
           {mode === "chain" ? (
@@ -244,12 +308,12 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
             </label>
           ) : (
             <span>{progress}
-              {step.isCycleBreak && <span className="trace_break_cue">Cycle break · {step.source}</span>}
+              {promptLabel && <span className="trace_break_cue">{promptLabel}</span>}
             </span>
           )}
           {timed && <TraceClock startedAt={startedAt} />}
           <button type="button" className="trace_reveal" onClick={handleReveal}>
-            {revealed ? "Next" : "Reveal"}
+            {choosing ? "Suggest" : revealed ? "Next" : "Reveal"}
           </button>
         </div>
         {!full && !identify && (
@@ -261,11 +325,12 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
             ))}
           </div>
         )}
-        <LetterPad letters={letters} onLetter={checkAnswer} rejection={rejection} revealedLetter={revealed && step.letter} />
+        {choosing ? <BreakPicker stickers={stickers} choices={step.choices} suggested={suggested} onChoose={chooseBreak} />
+          : <LetterPad letters={letters} onLetter={checkAnswer} rejection={rejection} revealedLetter={revealed && step.letter} />}
         <div className="trace_result">
           <span className={rejection && !revealed ? "trace_feedback trace_missed" : "trace_feedback"}
             role="status" aria-live="polite" aria-atomic="true">
-            {step.isCycleBreak && <span className="trace_feedback_detail">Cycle break at {step.source}. </span>}
+            {promptLabel && <span className="trace_feedback_detail">{promptLabel}. </span>}
             {typed || cue}
             {rejection && <span className="trace_feedback_detail">
               {revealed ? " Try again." : ""} {rejection.letter}, attempt {rejection.attempt}.

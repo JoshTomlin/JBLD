@@ -77,7 +77,7 @@ export default function TraceCube({ slotMap, highlight, orientation, locationTar
   useEffect(() => {
     drag.current = null;
     setDragging(false);
-    setView((previous) => refocus(previous, viewFor(highlight)));
+    if (highlight) setView((previous) => refocus(previous, viewFor(highlight)));
   }, [highlight, slotMap]);
 
   const colors = faceColors(orientation);

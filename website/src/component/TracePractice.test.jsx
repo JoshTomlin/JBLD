@@ -70,20 +70,25 @@ it("marks each rejected tap or hardware letter, keeps reveal available and accep
   expect(screen.getByText("0/1 first try")).toBeTruthy();
 });
 
-it("retains the home-position cue and marked slot on a full-scramble cycle-break miss", () => {
-  render(<TracePractice />);
+it("lets the tracer choose the exact corner sticker when two break positions share a label", () => {
+  render(<TracePractice settings={{ LETTER_PAIRS_DICT: { DBL: "Same", DBR: "Same" } }} />);
   fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
-  // Swap two non-buffer corner pieces so this scramble opens with a cycle break.
+  // The buffer corner is twisted in place and the two back-down corners are swapped.
   jest.spyOn(Math, "random").mockReturnValue(.999).mockReturnValueOnce(.8);
   fireEvent.click(screen.getByRole("button", { name: "Untimed" }));
-  const slot = currentSlot();
-  const correct = DEFAULT_LETTER_PAIRS[slot];
-  tapLetter(correct === "A" ? "B" : "A");
-  expect(currentSlot()).toBe(slot);
-  expect(screen.getByText(/Cycle break ·/)).toBeTruthy();
-  expect(screen.getByText("Try position again")).toBeTruthy();
-  tapLetter(correct);
-  expect(screen.getByRole("group", { name: "Letter pad" }).querySelector("[data-rejected]")).toBeNull();
+  expect(currentSlot()).toBe("UFR");
+  expect(answer()).toBe("J");
+  tapLetter("J");
+
+  const choices = within(screen.getByRole("group", { name: "Choose cycle break" }));
+  const buttons = choices.getAllByRole("button");
+  expect(buttons).toHaveLength(24);
+  expect(buttons.filter((button) => !button.disabled)).toHaveLength(6);
+  expect(choices.getByRole("button", { name: "C · UFR" }).disabled).toBe(true);
+  expect(choices.getByRole("button", { name: "Same · DBL" }).disabled).toBe(false);
+  fireEvent.click(choices.getByRole("button", { name: "Same · DBR" }));
+  expect(currentSlot()).toBe("DBR");
+  expect(screen.getByRole("group", { name: "Letter pad" })).toBeTruthy();
 });
 
 it("keeps one active key for each distinct configured label, preserving its spelling", () => {
@@ -178,23 +183,32 @@ it("starts a fresh chain with precisely the selected target count", () => {
 it("starts the timer on demand, measures each phase and freezes it on the last edge", () => {
   let now = 7000;
   jest.spyOn(performance, "now").mockImplementation(() => now);
-  jest.spyOn(Math, "random").mockReturnValue(.3);
   render(<TracePractice />);
   fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
+  // Swap two non-buffer corners so choosing their cycle break takes measurable time.
+  jest.spyOn(Math, "random").mockReturnValue(.999).mockReturnValueOnce(.8);
   expect(screen.queryByRole("timer")).toBeNull();
   expect(screen.queryByRole("group", { name: "Letter pad" })).toBeNull();
   now += 12000;
   fireEvent.click(screen.getByRole("button", { name: "Start timed" }));
   const start = now;
   let cornerTime = null;
-  let count = 0;
-  while (screen.queryByRole("group", { name: "Letter pad" })) {
-    expect(count++).toBeLessThan(40);
-    const corner = currentSlot().length === 3;
+  let selections = 0;
+  let reads = 0;
+  while (!screen.queryByRole("region", { name: "Trace result" })) {
+    expect(selections + reads).toBeLessThan(40);
+    const corner = Boolean(screen.queryByText(/^Corners · \d+ of \d+$/));
     if (!corner && cornerTime === null) cornerTime = now - start;
     now += corner ? 400 : 700;
-    const isBreak = screen.queryByText(/Cycle break ·/);
-    tapLetter(isBreak ? DEFAULT_LETTER_PAIRS[currentSlot()] : answer());
+    const choices = screen.queryByRole("group", { name: "Choose cycle break" });
+    if (choices) {
+      const enabled = within(choices).getAllByRole("button").find((button) => !button.disabled);
+      fireEvent.click(enabled);
+      selections++;
+    } else {
+      tapLetter(answer());
+      reads++;
+    }
   }
   expect(cornerTime).toBeGreaterThan(0);
   const expectedTotal = ((now - start) / 1000).toFixed(2);
@@ -203,7 +217,8 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   expect(screen.getByLabelText("Total time").textContent).toBe(expectedTotal);
   expect(screen.getByLabelText("Corners time").textContent).toBe((cornerTime / 1000).toFixed(2));
   expect(screen.getByLabelText("Edges time").textContent).toBe((Number(expectedTotal) - cornerTime / 1000).toFixed(2));
-  expect(screen.getByText(`${count}/${count} first try`)).toBeTruthy();
+  expect(selections).toBeGreaterThan(0);
+  expect(screen.getByText(`${reads}/${reads} first try`)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "New scramble" }));
   fireEvent.click(screen.getByRole("button", { name: "Untimed" }));
   expect(screen.getByRole("group", { name: "Letter pad" })).toBeTruthy();
