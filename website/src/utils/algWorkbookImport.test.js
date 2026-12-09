@@ -182,7 +182,11 @@ describe("algWorkbookImport", () => {
 
     const spy = jest.spyOn(require("xlsx/dist/xlsx.full.min.js").utils, "sheet_to_json");
 
-    spy.mockImplementationOnce(() => [["Name", "Description", "Alg"], ["BS", "(U M U M')2", "(U M U M')2"]]);
+    spy.mockImplementationOnce(() => [
+      ["Name", "Description", "Alg"],
+      ["BS", "(U M U M')2", "(U M U M')2"],
+      ["SM", "M2' : (U M U M')2", ""],
+    ]);
 
     const entries = extractAlgLibraryEntriesFromWorkbook(workbook);
 
@@ -193,6 +197,10 @@ describe("algWorkbookImport", () => {
           caseCode: "BS",
           alg: "U M U M' U M U M'",
           expandedAlg: "U M U M' U M U M'",
+        }),
+        expect.objectContaining({
+          caseCode: "SM",
+          expandedAlg: "M2' U M U M' U M U M",
         }),
       ])
     );

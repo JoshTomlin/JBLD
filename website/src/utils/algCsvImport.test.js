@@ -83,6 +83,15 @@ describe("algCsvImport", () => {
     );
   });
 
+  it("restores the body of a setup-only legacy import while preserving a different saved algorithm", () => {
+    const entries = extractAlgLibraryEntriesFromCsv([
+      "Pair,Description,Alg",
+      "SM,M2' : (U M U M')2,M2",
+      "SE,M2' : (U' M U' M')2,R U R'",
+    ].join("\n"), "edge");
+    expect(entries.map((entry) => entry.alg)).toEqual(["M2' U M U M' U M U M", "R U R'"]);
+  });
+
   it("maps memo words and metadata onto the same entry when the csv has dedicated columns", () => {
     const csvText = [
       "Pair,Description,Alg,Memo,Category,Notes,Last Seen",

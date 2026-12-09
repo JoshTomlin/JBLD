@@ -1,4 +1,5 @@
-import { expandCommNotation, hasCommNotation } from "./commNotation";
+import { expandLibraryNotation } from "./commNotation";
+import { repairLegacyExpandedAlg } from "./algLibraryNotation";
 
 let cachedXlsxModule = null;
 const HEADER_CASE_FIELDS = ["case", "case_code", "code", "target", "letter_pair", "pair"];
@@ -68,75 +69,6 @@ function resolveOptionalColumnIndex(headerRow, supportedFields) {
   return resolveColumnIndex(headerRow, supportedFields, -1);
 }
 
-function closeTrailingBracketGap(notation = "") {
-  const value = String(notation || "").trim();
-  const openCount = (value.match(/\[/g) || []).length;
-  const closeCount = (value.match(/\]/g) || []).length;
-
-  if (openCount <= closeCount) {
-    return value;
-  }
-
-  return `${value}${"]".repeat(openCount - closeCount)}`;
-}
-
-function expandGroupedRepeats(notation = "") {
-  let expandedNotation = normalizeCell(notation);
-  let previousNotation = null;
-  const groupPattern = /\(([^()]+)\)(\d+)/g;
-
-  while (expandedNotation !== previousNotation) {
-    previousNotation = expandedNotation;
-    expandedNotation = expandedNotation
-      .replace(groupPattern, (_match, inner, repeatCount) => {
-        const count = Number(repeatCount);
-        if (!Number.isInteger(count) || count < 1) {
-          return `(${inner})${repeatCount}`;
-        }
-
-        return Array.from({ length: count }, () => normalizeCell(inner)).join(" ");
-      })
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  return expandedNotation;
-}
-
-function expandWorkbookNotation(notation = "") {
-  const normalizedNotation = normalizeCell(notation);
-  if (!normalizedNotation) {
-    return "";
-  }
-
-  const expandedGroupedNotation = /[()]/.test(normalizedNotation)
-    ? expandGroupedRepeats(normalizedNotation)
-    : normalizedNotation;
-
-  if (!hasCommNotation(expandedGroupedNotation)) {
-    return expandedGroupedNotation;
-  }
-
-  try {
-    return expandCommNotation(expandedGroupedNotation);
-  } catch (error) {
-    const repairedNotation = closeTrailingBracketGap(expandedGroupedNotation);
-    if (repairedNotation !== expandedGroupedNotation) {
-      return expandCommNotation(repairedNotation);
-    }
-    throw error;
-  }
-}
-
-function normalizeExpandedAlg(alg = "", fallbackNotation = "") {
-  const normalizedAlg = normalizeCell(alg);
-  if (normalizedAlg) {
-    return expandWorkbookNotation(normalizedAlg);
-  }
-
-  return expandWorkbookNotation(fallbackNotation);
-}
-
 function normalizeDateCell(value) {
   const normalizedValue = normalizeCell(value);
   if (!normalizedValue) {
@@ -150,7 +82,8 @@ function normalizeDateCell(value) {
 function buildEntry({ sheetName, rowIndex, caseCode, description, alg, memoWord, category, notes, lastSeenAt }) {
   const pieceType = inferPieceType(sheetName);
   const normalizedDescription = normalizeCell(description);
-  const expandedAlg = normalizeExpandedAlg(alg, normalizedDescription);
+  const savedAlg = repairLegacyExpandedAlg(normalizedDescription, normalizeCell(alg));
+  const expandedAlg = expandLibraryNotation(savedAlg || normalizedDescription);
 
   return {
     id: `${pieceType}-${caseCode}`.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"),

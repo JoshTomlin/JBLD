@@ -1,5 +1,6 @@
 import { isDnfValue } from "./solveAverages";
 import { pgliteVersion } from "../data/databaseRuntime";
+import { repairLegacyExpandedAlg } from "./algLibraryNotation";
 import {
   getAlgLibraryCaseLookupCodes,
   getDefaultAlgLibraryMemoWord,
@@ -216,6 +217,8 @@ function writeLocalJson(key, value) {
 function normalizeAlgLibraryEntry(entry = {}) {
   const pieceType = entry.piece_type || entry.pieceType || "unknown";
   const caseCode = entry.case_code || entry.caseCode || "";
+  const description = entry.description || entry.notation || entry.comm_notation || "";
+  const alg = entry.alg || entry.expandedAlg || entry.expanded_alg || "";
   const lastSeenAt = toIsoDate(
     entry.last_seen_at || entry.lastSeenAt || entry.lastSeen,
     DEFAULT_ALG_LAST_SEEN_AT
@@ -227,8 +230,8 @@ function normalizeAlgLibraryEntry(entry = {}) {
     row_index:
       Number.isFinite(Number(entry.row_index ?? entry.rowIndex)) ? Number(entry.row_index ?? entry.rowIndex) : null,
     case_code: caseCode,
-    description: entry.description || entry.notation || entry.comm_notation || "",
-    alg: entry.alg || entry.expandedAlg || entry.expanded_alg || "",
+    description,
+    alg: repairLegacyExpandedAlg(description, alg),
     memo_word:
       entry.memo_word ||
       entry.memoWord ||
@@ -787,6 +790,24 @@ async function runMigrations(db) {
     DELETE FROM alg_library_entries
     WHERE piece_type IN ('corner_memo', 'edge_memo');
   `);
+
+  const repairKey = "repaired_library_notation_v1";
+  const completed = await db.query("SELECT 1 FROM app_meta WHERE key = $1", [repairKey]);
+  if (!completed.rows.length) {
+    await persistTransaction(db, async (tx) => {
+      const { rows } = await tx.query("SELECT id, description, alg FROM alg_library_entries WHERE alg <> ''");
+      for (const row of rows) {
+        const repaired = repairLegacyExpandedAlg(row.description, row.alg);
+        if (repaired !== row.alg) {
+          await tx.query(
+            "UPDATE alg_library_entries SET alg = $1, expanded_alg = $1 WHERE id = $2 AND description = $3 AND alg = $4",
+            [repaired, row.id, row.description, row.alg]
+          );
+        }
+      }
+      await tx.query("INSERT INTO app_meta (key, value_json) VALUES ($1, 'true') ON CONFLICT DO NOTHING", [repairKey]);
+    });
+  }
 }
 
 export async function loadDatasetFromDatabase() {

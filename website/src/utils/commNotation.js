@@ -1,182 +1,137 @@
-const COMMUTATOR_TOKENS = ["[", "]", ",", ":"];
-
 export function hasCommNotation(algText = "") {
-  const value = String(algText || "").trim();
-  return COMMUTATOR_TOKENS.some((token) => value.includes(token));
+  return /[[\](),:]|\binverse\s*$/i.test(String(algText || ""));
 }
 
 export function normalizeNotationText(algText = "") {
   return String(algText || "")
-    .replace(/\s+/g, " ")
-    .replace(/\s*([[\],:])\s*/g, " $1 ")
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .replace(/([[\](),:])/g, " $1 ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function splitMove(move) {
-  const token = String(move || "").trim();
-  if (!token) {
-    return null;
-  }
+const TURN_SUFFIXES = [null, "", "2", "'"];
 
-  const match = token.match(/^(.*?)([2']*)$/);
-  if (!match) {
-    return { base: token, amount: 1 };
-  }
-
-  const [, base, suffix = ""] = match;
-  if (!base) {
-    return null;
-  }
-
-  if (suffix.includes("2")) {
-    return { base, amount: 2 };
-  }
-
-  const apostropheCount = suffix.split("").filter((char) => char === "'").length;
-  return { base, amount: apostropheCount % 2 === 1 ? 3 : 1 };
+function moveAmount(move) {
+  if (move.includes("2")) return 2;
+  return move.endsWith("'") ? 3 : 1;
 }
 
-function amountToSuffix(amount) {
-  const normalized = ((amount % 4) + 4) % 4;
-  if (normalized === 0) {
-    return null;
-  }
-  if (normalized === 1) {
-    return "";
-  }
-  if (normalized === 2) {
-    return "2";
-  }
-  return "'";
+function normalizeMove(token) {
+  const match = /^([URFDLBurfdlb]w?|[MESxyz])(')?([\d]*)(')?$/.exec(token);
+  if (!match || (match[2] && match[4])) throw new Error(`Invalid 3x3 move "${token}"`);
+
+  const [, base, primeBefore, count, primeAfter] = match;
+  const amount = Number(count || 1);
+  if (!Number.isSafeInteger(amount)) throw new Error(`Invalid turn count in "${token}"`);
+  const turns = amount % 4;
+  const suffix = TURN_SUFFIXES[primeBefore || primeAfter ? (4 - turns) % 4 : turns];
+  // Preserve the common 2' spelling in descriptions and imported algorithms.
+  if (count === "2" && primeAfter) return base + "2'";
+  return suffix === null ? "" : base + suffix;
 }
 
-function invertMove(move) {
-  const parts = splitMove(move);
-  if (!parts) {
-    return null;
-  }
-
-  const inverseSuffix = amountToSuffix(4 - parts.amount);
-  return inverseSuffix === null ? "" : `${parts.base}${inverseSuffix}`;
-}
-
-function invertSequence(tokens) {
-  return tokens
-    .slice()
-    .reverse()
-    .map(invertMove)
-    .filter(Boolean);
-}
-
-function simplifyTokens(tokens) {
-  const output = [];
-
-  tokens.forEach((token) => {
-    const current = splitMove(token);
-    if (!current) {
-      return;
-    }
-
-    const previousToken = output[output.length - 1];
-    const previous = splitMove(previousToken);
-
-    if (!previous || previous.base !== current.base) {
-      output.push(token);
-      return;
-    }
-
-    output.pop();
-    const combinedSuffix = amountToSuffix(previous.amount + current.amount);
-    if (combinedSuffix !== null) {
-      output.push(`${current.base}${combinedSuffix}`);
-    }
+function invertSequence(moves) {
+  return moves.slice().reverse().map((move) => {
+    const base = move.replace(/[2']+$/, "");
+    return base + TURN_SUFFIXES[4 - moveAmount(move)];
   });
+}
 
+function simplifyMoves(moves) {
+  const output = [];
+  for (const move of moves) {
+    const base = move.replace(/[2']+$/, "");
+    const previous = output[output.length - 1];
+    if (previous && previous.replace(/[2']+$/, "") === base) {
+      output.pop();
+      const suffix = TURN_SUFFIXES[(moveAmount(previous) + moveAmount(move)) % 4];
+      if (suffix !== null) output.push(base + suffix);
+    } else {
+      output.push(move);
+    }
+  }
   return output;
-}
-
-function isStopChar(char) {
-  return char === "]" || char === "," || char === ":";
-}
-
-function parseExpression(input, startIndex = 0) {
-  const tokens = [];
-  let index = startIndex;
-
-  while (index < input.length) {
-    const char = input[index];
-
-    if (/\s/.test(char)) {
-      index += 1;
-      continue;
-    }
-
-    if (char === "[") {
-      const nested = parseBracketExpression(input, index);
-      tokens.push(...nested.tokens);
-      index = nested.nextIndex;
-      continue;
-    }
-
-    if (isStopChar(char)) {
-      break;
-    }
-
-    let endIndex = index;
-    while (endIndex < input.length && !/\s/.test(input[endIndex]) && !COMMUTATOR_TOKENS.includes(input[endIndex])) {
-      endIndex += 1;
-    }
-
-    tokens.push(input.slice(index, endIndex));
-    index = endIndex;
-  }
-
-  return { tokens, nextIndex: index };
-}
-
-function parseBracketExpression(input, startIndex) {
-  if (input[startIndex] !== "[") {
-    throw new Error(`Expected "[" at index ${startIndex}`);
-  }
-
-  const left = parseExpression(input, startIndex + 1);
-  const separator = input[left.nextIndex];
-  if (separator !== "," && separator !== ":") {
-    throw new Error(`Expected "," or ":" at index ${left.nextIndex}`);
-  }
-
-  const right = parseExpression(input, left.nextIndex + 1);
-  if (input[right.nextIndex] !== "]") {
-    throw new Error(`Expected "]" at index ${right.nextIndex}`);
-  }
-
-  const leftTokens = left.tokens;
-  const rightTokens = right.tokens;
-  const expanded =
-    separator === ","
-      ? [
-          ...leftTokens,
-          ...rightTokens,
-          ...invertSequence(leftTokens),
-          ...invertSequence(rightTokens),
-        ]
-      : [...leftTokens, ...rightTokens, ...invertSequence(leftTokens)];
-
-  return {
-    tokens: expanded,
-    nextIndex: right.nextIndex + 1,
-  };
 }
 
 export function expandCommNotation(algText = "", { simplify = true } = {}) {
   const normalized = normalizeNotationText(algText);
-  if (!normalized) {
-    return "";
+  if (!normalized) return "";
+
+  const tokens = normalized.split(" ");
+  const inverse = /^inverse$/i.test(tokens[tokens.length - 1]);
+  if (inverse) tokens.pop();
+  let index = 0;
+
+  function readSequence() {
+    const moves = [];
+    while (index < tokens.length && !["]", ")", ":", ","].includes(tokens[index])) {
+      const token = tokens[index++];
+      if (token !== "(" && token !== "[") {
+        const move = normalizeMove(token);
+        if (move) moves.push(move);
+        continue;
+      }
+
+      let group = readExpression(token === "[");
+      const close = token === "(" ? ")" : "]";
+      if (tokens[index++] !== close) throw new Error(`Expected "${close}"`);
+      const repetition = /^(\d*)('?)$/.exec(tokens[index] || "end");
+      let count = 1;
+      if (repetition) {
+        index += 1;
+        count = Number(repetition[1] || 1);
+        if (repetition[2]) group = invertSequence(group);
+      }
+      if (!Number.isSafeInteger(count) || count * group.length > 10000) {
+        throw new Error("Repeated group is too long");
+      }
+      for (let repeat = 0; group.length && repeat < count; repeat += 1) moves.push(...group);
+    }
+    return moves;
   }
 
-  const parsed = parseExpression(normalized, 0);
-  const expandedTokens = parsed.tokens;
-  const finalTokens = simplify ? simplifyTokens(expandedTokens) : expandedTokens;
-  return finalTokens.join(" ");
+  function readExpression(requireOperator = false) {
+    const start = index;
+    const left = readSequence();
+    const operator = tokens[index];
+    if (operator !== ":" && operator !== ",") {
+      if (requireOperator) throw new Error('Expected ":" or "," inside brackets');
+      return left;
+    }
+    if (index === start) throw new Error(`Missing moves before "${operator}"`);
+    index += 1;
+    const rightStart = index;
+    // setup: A, B is shorthand for [setup: [A, B]].
+    const right = operator === ":" ? readExpression() : readSequence();
+    if (index === rightStart) throw new Error(`Missing moves after "${operator}"`);
+    const moves = left.concat(right, invertSequence(left));
+    return operator === "," ? moves.concat(invertSequence(right)) : moves;
+  }
+
+  const expanded = readExpression();
+  if (index !== tokens.length) throw new Error(`Unexpected "${tokens[index]}"`);
+  const result = inverse ? invertSequence(expanded) : expanded;
+  return (simplify ? simplifyMoves(result) : result).join(" ");
+}
+
+// Spreadsheets in the existing library sometimes have missing or extra trailing brackets.
+export function expandLibraryNotation(algText = "") {
+  const value = String(algText || "").trim();
+  if (!hasCommNotation(value)) return value;
+
+  try {
+    return expandCommNotation(value);
+  } catch (error) {
+    const imbalance = (value.match(/\[/g) || []).length - (value.match(/\]/g) || []).length;
+    if (imbalance > 0) return expandCommNotation(value + "]".repeat(imbalance));
+    if (imbalance < 0) {
+      let repaired = value;
+      for (let i = 0; i < -imbalance && repaired.endsWith("]"); i += 1) {
+        repaired = repaired.slice(0, -1).trimEnd();
+      }
+      if (repaired !== value) return expandCommNotation(repaired);
+    }
+    throw error;
+  }
 }

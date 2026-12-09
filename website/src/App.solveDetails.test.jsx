@@ -815,6 +815,34 @@ describe("solve details view data", () => {
     expect(app.getAlgReviewTargetAlgText(entry)).toBe("R U R'");
   });
 
+  it.each(["M2'", "M2' U M U M' U M U M"])(
+    "requires the complete SM conjugate when the saved alg is %s", (alg) => {
+      const app = new App();
+      const entry = { piece_type: "edge", case_code: "SM", description: "M2' : (U M U M')2", alg };
+      const moves = ["M2", "U", "M", "U", "M'", "U", "M", "U", "M"];
+      expect(app.getAlgReviewTargetMoves(app.getAlgReviewTargetAlgText(entry))).toEqual(moves);
+
+      // The suite's KPuzzle stub has no move table. Record tokens as a distinct state per prefix.
+      app.applyAlgReviewMove = (cube, move) => cube.state.EDGES.permutation.push(move);
+      expect(app.algReviewAttemptMatchesEntry(entry, ["M2"])).toBe(false);
+      expect(app.algReviewAttemptMatchesEntry(entry, moves)).toBe(true);
+    }
+  );
+
+  it("reads notation in the alg field even when the description has unmatched brackets", () => {
+    const app = new App();
+    const entry = { piece_type: "edge", description: "Alternate [broken", alg: "[R, U]" };
+    expect(app.getAlgReviewTargetAlgCandidates(entry)).toEqual(["R U R' U'"]);
+    expect(app.getAlgReviewTargetAlgText({ description: "[R, U" })).toBe("R U R' U'");
+    expect(app.getAlgReviewTargetAlgCandidates({ ...entry, alg: "[R," })).toEqual([]);
+  });
+
+  it("shows the authored alg first when a different algorithm is saved with a comm", () => {
+    const app = new App();
+    const entry = { description: "M2 : (U M U M')2", alg: "R U R'" };
+    expect(app.getAlgReviewTargetAlgText(entry)).toBe(entry.alg);
+    expect(app.getAlgReviewTargetAlgCandidates(entry)).toHaveLength(2);
+  });
 
   it("uses only the memo word as the Alg Review prompt", () => {
     const app = new App();

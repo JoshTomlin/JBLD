@@ -152,6 +152,36 @@ test("migrates fallback algorithm edits without overwriting later database edits
   }
 });
 
+test("repairs truncated comms on upgrade and when restoring an older library", async () => {
+  const db = new PGlite();
+  const original = {
+    id: "edge-sm", piece_type: "edge", case_code: "SM", description: "M2' : (U M U M')2",
+    alg: "M2' U M U M' U M U M", memo_word: "Sam", notes: "Use my M slice",
+    alternate_algs: ["R U R'"], last_seen_at: "2026-10-11T08:00:00.000Z",
+  };
+  const edited = { ...original, id: "edge-ms", case_code: "MS", alg: "R2 U2 R2" };
+  try {
+    const before = loadStorageModule(db);
+    await before.importAlgLibraryEntries([original, edited], { strict: true });
+    await db.query("UPDATE alg_library_entries SET alg = $1, expanded_alg = $1 WHERE id = $2", ["M2'", original.id]);
+    await db.exec("DELETE FROM app_meta WHERE key = 'repaired_library_notation_v1'");
+    const oldRows = await before.getBackupAlgLibraryEntries();
+
+    const upgraded = loadStorageModule(db);
+    const fixedRows = await upgraded.getBackupAlgLibraryEntries();
+    assert.deepEqual(fixedRows, oldRows.map((row) => row.id === original.id ? { ...row, alg: original.alg } : row));
+    const { rows: [{ expanded_alg }] } = await db.query("SELECT expanded_alg FROM alg_library_entries WHERE id = $1", [original.id]);
+    assert.equal(expanded_alg, original.alg);
+
+    await upgraded.restoreBackupToDatabase({ sessions: [], algLibraryEntries: oldRows });
+    const { entries } = await upgraded.getAlgLibraryEntries();
+    assert.equal(entries.find((row) => row.id === original.id).alg, original.alg);
+    assert.equal(entries.find((row) => row.id === edited.id).alg, edited.alg);
+  } finally {
+    await db.close();
+  }
+});
+
 test("restores sessions, practice and library together, including legacy identifiers", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "jbld-restore-test-"));
   let db = new PGlite(dir);

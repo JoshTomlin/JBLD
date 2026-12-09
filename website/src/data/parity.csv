@@ -14,7 +14,7 @@ O,D' U R U' [J Perm] R' U' D,D' U R U' R U R' F' R U R' U' R' F R2 U' R2 U' D,K 
 P,U2 [Y Perm OP] U2,U2 R U' R' U' R U R' F' R U R' U' R' F R U2,P set-up,
 Q,U [L] COLL,U R U' R' U2 L R U' R' U L' U,COLL,U then hit it from the front
 R,L U' [Ja Perm] U L',L U' R2 D R D' R F2 L' U L F2 U L',D set-up,
-S,U' L U [J Perm] U2 L' U,U' L U R U R' F' R U R' U' R' F R2 U' R' U'2 L' U,B set-up,U2 auf
+S,U' L U [J Perm] U2 L' U,U' L U R U R' F' R U R' U' R' F R2 U' R' U2 L' U,B set-up,U2 auf
 T,D' U2 [Y Perm OP] U2 D,D' U2 R U' R' U' R U R' F' R U R' U' R' F R U2 D,P set-up,
 U,D2 U R2 U' [J Perm] R2 U' D2,D2 U R2 U' R U R' F' R U R' U' R' F R2 U' R U' D2,W set-up,
 V,D U R2 U' [J Perm] R2 U' D',D U R2 U' R U R' F' R U R' U' R' F R2 U' R U' D',W set-up,

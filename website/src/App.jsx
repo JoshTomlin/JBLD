@@ -36,7 +36,8 @@ import {
   isDnfValue,
 } from "./utils/solveAverages";
 import { extractRecordedSolveData } from "./utils/extractRecordedSolve";
-import { expandCommNotation, hasCommNotation } from "./utils/commNotation";
+import { expandCommNotation, expandLibraryNotation, hasCommNotation } from "./utils/commNotation";
+import { repairLegacyExpandedAlg } from "./utils/algLibraryNotation";
 import {
   formatAlgLibrarySpecialCaseLabel,
   getAlgLibrarySearchAliases,
@@ -4534,7 +4535,8 @@ class App extends React.Component {
 
   filterDrillSetupEntries = (entries, pieceType, category, groups) => {
     const eligible = this.filterDrillEntriesByLastSeenMinimum(entries.filter((entry) =>
-      entry?.piece_type === pieceType && entry.alg && (entry.memo_word || entry.case_code) &&
+      entry?.piece_type === pieceType && (entry.memo_word || entry.case_code) &&
+      (entry.alg || (this.state.drillMode === "alg-review" && this.getAlgReviewTargetAlgText(entry))) &&
       (category === "all" || (entry.category || "Unsorted") === category)
     ));
     const { selectedStickers, includeInverses } = this.getDrillTargetSelection(pieceType, groups);
@@ -4760,25 +4762,22 @@ class App extends React.Component {
       return [];
     }
 
-    const includeAlgFallback = options.includeAlgFallback !== false;
-    const candidates = [];
-    const addCandidate = (text) => {
-      const normalized = this.normalizeDisplayAlgText(text || "");
-      if (normalized && !candidates.includes(normalized)) {
-        candidates.push(normalized);
-      }
-    };
-    const description = this.normalizeDisplayAlgText(entry.description || "");
-    if (description) {
-      if (hasCommNotation(description)) {
-        addCandidate(expandCommNotation(description, { simplify: true }));
-      }
-      addCandidate(description);
+    const description = this.normalizeDisplayAlgText(entry.description);
+    const sources = [];
+    if (options.includeAlgFallback !== false && entry.alg) {
+      sources.push(repairLegacyExpandedAlg(description, this.normalizeDisplayAlgText(entry.alg)));
     }
-
-    // Last-resort fallback for entries that do not have a comm/description saved yet.
-    if (includeAlgFallback) {
-      addCandidate(entry.alg || "");
+    sources.push(description);
+    const candidates = [];
+    for (const source of sources) {
+      try {
+        const moves = hasCommNotation(source) ? expandLibraryNotation(source) : expandCommNotation(source);
+        if (moves && !candidates.includes(moves)) {
+          candidates.push(moves);
+        }
+      } catch {
+        // Descriptions can be prose, and older imports may contain malformed notation.
+      }
     }
     return candidates;
   };
@@ -4789,24 +4788,24 @@ class App extends React.Component {
   };
 
   getAlgReviewTargetSignatures = (entry) => {
-    const targetCandidates = this.getAlgReviewTargetAlgCandidates(entry);
-    if (!entry || !targetCandidates.length) {
+    if (!entry) {
       return [];
     }
 
-    const cacheKey = `${this.getAlgReviewEntryKey(entry)}:${targetCandidates.join("||")}`;
+    const cacheKey = JSON.stringify([this.getAlgReviewEntryKey(entry), entry.description, entry.alg]);
     if (this.algReviewTargetSignatureCache.has(cacheKey)) {
       return this.algReviewTargetSignatureCache.get(cacheKey);
     }
 
     let lastError = null;
     const targetSignatures = [];
-    for (const targetAlg of targetCandidates) {
+    for (const targetAlg of this.getAlgReviewTargetAlgCandidates(entry)) {
       try {
         const cube = new KPuzzle(ALG_REVIEW_CUBE_DEFINITION);
+        const initialSignature = this.getAlgReviewStateSignature(cube.state);
         this.getAlgReviewTargetMoves(targetAlg).forEach((move) => this.applyAlgReviewMove(cube, move));
         const signature = this.getAlgReviewStateSignature(cube.state);
-        if (signature && !targetSignatures.includes(signature)) {
+        if (signature && signature !== initialSignature && !targetSignatures.includes(signature)) {
           targetSignatures.push(signature);
         }
       } catch (error) {
@@ -4814,7 +4813,7 @@ class App extends React.Component {
       }
     }
 
-    if (!targetSignatures.length) {
+    if (!targetSignatures.length && lastError) {
       console.warn("Failed to build Alg Review target state", lastError, entry);
     }
     this.algReviewTargetSignatureCache.set(cacheKey, targetSignatures);
@@ -4883,7 +4882,7 @@ class App extends React.Component {
       memoWord: entry && entry.memo_word ? entry.memo_word : "",
       category: entry && entry.category ? entry.category : "Unsorted",
       description: entry && entry.description ? entry.description : "",
-      libraryAlg: entry && entry.alg ? entry.alg : "",
+      libraryAlg: this.getAlgReviewTargetAlgText(entry),
       performedAlg: options.performedAlg || "",
       lastSeenAt: entry && entry.last_seen_at ? entry.last_seen_at : null,
       matched: options.matched !== false,
@@ -7577,11 +7576,11 @@ class App extends React.Component {
       const lastReviewMoves = reviewMode && Array.isArray(this.state.drillLastCommMoves)
         ? this.state.drillLastCommMoves
         : [];
+      const lastReviewLibraryAlg = this.getAlgReviewTargetAlgText(lastReviewEntry);
       const lastReviewComparison = lastReviewEntry
-        ? this.compareAlgReviewMoveSequences(lastReviewEntry.alg || "", lastReviewMoves)
+        ? this.compareAlgReviewMoveSequences(lastReviewLibraryAlg, lastReviewMoves)
         : null;
       const lastReviewMatchedLibrary = Boolean(lastReviewComparison && lastReviewComparison.matches);
-      const lastReviewLibraryAlg = lastReviewEntry && lastReviewEntry.alg ? lastReviewEntry.alg : "No alg saved";
       const lastReviewPerformedAlg = lastReviewMoves.length ? lastReviewMoves.join(" ") : "--";
       const lastReviewPieceLabel = lastReviewEntry && lastReviewEntry.piece_type
         ? `${lastReviewEntry.piece_type.charAt(0).toUpperCase()}${lastReviewEntry.piece_type.slice(1)}`
@@ -7614,7 +7613,7 @@ class App extends React.Component {
                   <div className="drill_peek_panel">
                     <div>{activeReviewEntry.case_code || "--"}</div>
                     <span>{activeReviewEntry.description || "No comm notation saved"}</span>
-                    <span>{activeReviewEntry.alg || "No alg saved"}</span>
+                    <span>{this.getAlgReviewTargetAlgText(activeReviewEntry) || "No alg saved"}</span>
                   </div>
                 ) : null}
                 <div className="drill_prompt_hint">
@@ -7670,7 +7669,7 @@ class App extends React.Component {
                           </button>
                           <div className="drill_last_comm_alg_stack">
                             <span>Library Alg</span>
-                            <code>{lastReviewLibraryAlg}</code>
+                            <code>{lastReviewLibraryAlg || "No alg saved"}</code>
                             <code>{lastReviewPerformedAlg}</code>
                             <span>You Did</span>
                           </div>

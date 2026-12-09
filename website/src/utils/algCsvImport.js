@@ -1,4 +1,5 @@
-import { expandCommNotation, hasCommNotation } from "./commNotation";
+import { expandLibraryNotation } from "./commNotation";
+import { repairLegacyExpandedAlg } from "./algLibraryNotation";
 
 const HEADER_CASE_FIELDS = ["case", "case_code", "code", "target", "letter_pair", "pair"];
 const HEADER_DESCRIPTION_FIELDS = [
@@ -17,86 +18,6 @@ const HEADER_LAST_SEEN_FIELDS = ["last_seen", "last_seen_at", "last seen", "last
 
 function normalizeCell(value) {
   return value === null || value === undefined ? "" : String(value).replace(/^\uFEFF/, "").trim();
-}
-
-function repairBracketBalance(notation = "") {
-  const value = String(notation || "").trim();
-  const openCount = (value.match(/\[/g) || []).length;
-  const closeCount = (value.match(/\]/g) || []).length;
-
-  if (openCount === closeCount) {
-    return value;
-  }
-
-  if (openCount > closeCount) {
-    return `${value}${"]".repeat(openCount - closeCount)}`;
-  }
-
-  let repairedValue = value;
-  let extraClosers = closeCount - openCount;
-  while (extraClosers > 0 && repairedValue.endsWith("]")) {
-    repairedValue = repairedValue.slice(0, -1).trimEnd();
-    extraClosers -= 1;
-  }
-
-  return repairedValue;
-}
-
-function expandGroupedRepeats(notation = "") {
-  let expandedNotation = normalizeCell(notation);
-  let previousNotation = null;
-  const groupPattern = /\(([^()]+)\)(\d+)/g;
-
-  while (expandedNotation !== previousNotation) {
-    previousNotation = expandedNotation;
-    expandedNotation = expandedNotation
-      .replace(groupPattern, (_match, inner, repeatCount) => {
-        const count = Number(repeatCount);
-        if (!Number.isInteger(count) || count < 1) {
-          return `(${inner})${repeatCount}`;
-        }
-
-        return Array.from({ length: count }, () => normalizeCell(inner)).join(" ");
-      })
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  return expandedNotation;
-}
-
-function expandLibraryNotation(notation = "") {
-  const normalizedNotation = normalizeCell(notation);
-  if (!normalizedNotation) {
-    return "";
-  }
-
-  const expandedGroupedNotation = /[()]/.test(normalizedNotation)
-    ? expandGroupedRepeats(normalizedNotation)
-    : normalizedNotation;
-
-  if (!hasCommNotation(expandedGroupedNotation)) {
-    return expandedGroupedNotation;
-  }
-
-  try {
-    return expandCommNotation(expandedGroupedNotation);
-  } catch (error) {
-    const repairedNotation = repairBracketBalance(expandedGroupedNotation);
-    if (repairedNotation !== expandedGroupedNotation) {
-      return expandCommNotation(repairedNotation);
-    }
-    throw error;
-  }
-}
-
-function normalizeExpandedAlg(alg = "", fallbackNotation = "") {
-  const normalizedAlg = normalizeCell(alg);
-  if (normalizedAlg) {
-    return expandLibraryNotation(normalizedAlg);
-  }
-
-  return expandLibraryNotation(fallbackNotation);
 }
 
 function normalizeDateCell(value) {
@@ -211,7 +132,8 @@ function buildEntry({
   lastSeenAt,
 }) {
   const normalizedDescription = normalizeCell(description);
-  const normalizedAlg = normalizeExpandedAlg(alg, normalizedDescription);
+  const savedAlg = repairLegacyExpandedAlg(normalizedDescription, normalizeCell(alg));
+  const normalizedAlg = expandLibraryNotation(savedAlg || normalizedDescription);
 
   return {
     id: `${pieceType}-${caseCode}`.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"),

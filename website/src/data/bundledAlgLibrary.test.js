@@ -1,6 +1,21 @@
 const { getBundledAlgLibraryEntries } = require("./bundledAlgLibrary");
 
 describe("bundledAlgLibrary", () => {
+  it("ships the full moves for conjugates and inverses from the source sheets", () => {
+    const entries = getBundledAlgLibraryEntries();
+    const expected = {
+      "edge-es": "M' U M' U M U M' U M2",
+      "edge-ms": "M' U' M' U' M U' M' U' M2",
+      "edge-se": "M2 U' M U' M' U' M U' M",
+      "edge-sm": "M2 U M U M' U M U M",
+      "corner-ia": "R' D R U' R F R' U R U' F' U R2 D' R",
+      "corner-uw": "R2 U' R2 D R2 U R2 U' R2 D' R2 U",
+    };
+    for (const [id, moves] of Object.entries(expected)) {
+      expect(entries.find((entry) => entry.id === id)).toMatchObject({ alg: moves, expandedAlg: moves });
+    }
+  });
+
   it("parses the bundled library seed from the current source sheets", () => {
     const entries = getBundledAlgLibraryEntries();
 
