@@ -1,3 +1,5 @@
+import { formatSydneyIso } from "./sydneyTime";
+
 let cachedXlsxModule = null;
 
 const SHEET_ORDER = [
@@ -46,7 +48,7 @@ export function exportAlgLibraryWorkbook(entries = []) {
       normalizeCell(entry.memo_word),
       normalizeCell(entry.category),
       normalizeCell(entry.notes),
-      normalizeCell(entry.last_seen_at),
+      formatSydneyIso(entry.last_seen_at),
     ]);
     const sheet = XLSX.utils.aoa_to_sheet([HEADER_ROW, ...rows]);
     XLSX.utils.book_append_sheet(workbook, sheet, sheetName);

@@ -894,7 +894,7 @@ describe("solve details view data", () => {
 
     const record = app.buildDrillAttemptRecord(entry, { performedAlg: "R U R'", matched: true });
     const lastSeenCounts = app.getDrillLastSeenBucketCounts([
-      { lastSeenAt: "2026-07-14T12:00:00.000Z" },
+      { lastSeenAt: "2026-07-14T15:00:00.000Z" },
       { lastSeenAt: "2026-07-08T00:00:00.000Z" },
       { lastSeenAt: "2026-07-01T00:00:00.000Z" },
       { lastSeenAt: "2026-06-01T00:00:00.000Z" },
@@ -918,6 +918,29 @@ describe("solve details view data", () => {
     });
 
     nowSpy.mockRestore();
+  });
+
+  it.each([
+    ["2026-12-08T13:10:00Z", "2026-12-08T13:00:00Z", "2026-12-08T12:59:59Z"],
+    ["2026-07-14T14:10:00Z", "2026-07-14T14:00:00Z", "2026-07-14T13:59:59Z"],
+    ["2026-04-05T13:50:00Z", "2026-04-04T13:05:00Z", "2026-04-04T12:59:59Z"],
+  ])("counts Today from Sydney midnight at %s", (now, sameDate, dayBefore) => {
+    const app = new App();
+    const counts = app.getDrillLastSeenBucketCounts([
+      { last_seen_at: dayBefore }, { last_seen_at: sameDate }, { last_seen_at: now },
+    ], Date.parse(now));
+    expect(counts).toMatchObject({ today: 2, thisWeek: 3, total: 3 });
+  });
+
+  it("preserves the UTC instant from legacy Flask sessions and solves with or without an explicit offset", () => {
+    const app = new App();
+    const instant = Date.parse("2026-12-08T13:10:00.123Z");
+    const session = app.normalizeServerSession({
+      created_at: "2026-12-08T13:10:00.123456", updated_at: "2026-12-09T00:10:00.123+11:00",
+      solves: [{ date: "2026-12-08T13:10:00.123456" }, { date: "2026-12-08T13:10:00.123Z" }],
+    });
+    expect([session.createdAt, session.updatedAt, ...session.solves.map((solve) => solve.date)])
+      .toEqual([instant, instant, instant, instant]);
   });
 
   it("filters drill stats by alg type before counting rusty algs", () => {

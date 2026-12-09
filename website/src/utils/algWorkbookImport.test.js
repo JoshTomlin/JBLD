@@ -1,6 +1,20 @@
 const { extractAlgLibraryEntriesFromWorkbook, importAlgWorkbookFile } = require("./algWorkbookImport");
 const { exportAlgLibraryWorkbook } = require("./algWorkbookExport");
 
+it("round-trips both occurrences of a Sydney clock time in exported Last Seen cells", async () => {
+  const instants = ["2026-04-04T15:30:15.123Z", "2026-04-04T16:30:15.123Z"];
+  const { buffer } = exportAlgLibraryWorkbook(instants.map((lastSeen, index) => ({
+    piece_type: "edge", case_code: ["AB", "CD"][index], alg: "R", last_seen_at: lastSeen,
+  })));
+  const XLSX = require("xlsx/dist/xlsx.full.min.js");
+  const { Sheets } = XLSX.read(buffer, { type: "array" });
+  expect([Sheets.Edges.G2.v, Sheets.Edges.G3.v]).toEqual([
+    "2026-04-05T02:30:15.123+11:00", "2026-04-05T02:30:15.123+10:00",
+  ]);
+  const restored = await importAlgWorkbookFile(new File([buffer], "library.xlsx"), { restoreBackup: true });
+  expect(restored.map((entry) => entry.last_seen_at)).toEqual(instants);
+});
+
 it("restores edited workbook cells literally, including memo-only cases", async () => {
   const { buffer } = exportAlgLibraryWorkbook([
     { piece_type: "edge", case_code: "AB", description: "My notation", alg: "(R U)2", memo_word: "My memo", notes: "Test note" },

@@ -76,12 +76,15 @@ import {
   updateAlgLibraryMemo,
 } from "./utils/localDatabase";
 import { getBundledAlgLibraryEntries } from "./data/bundledAlgLibrary";
-import { APP_LAST_UPDATED_LABEL } from "./buildMeta";
+import { APP_LAST_COMMIT_DATE_ISO } from "./buildMeta";
+import { formatSydneyDateKey, formatSydneyDateTime, formatSydneyIso } from "./utils/sydneyTime";
 
 import LZString from "lz-string";
 import "react-base-table/styles.css";
 import "./secondary.css";
 
+const APP_LAST_UPDATED_LABEL = APP_LAST_COMMIT_DATE_ISO
+  ? formatSydneyDateTime(APP_LAST_COMMIT_DATE_ISO, { includeYear: true }) : "Unknown";
 const BUNDLED_ALG_LIBRARY_VERSION = "2026-06-19-v5";
 const FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT = 250;
 const FULL_SESSION_LOCAL_STORAGE_CHAR_LIMIT = 2500000;
@@ -93,6 +96,14 @@ const DRILL_TYPES = [
   ["memo", "Memo"],
 ];
 const isAlgorithmDrill = (mode) => mode === "alg-review" || mode === "memo-flow";
+
+function serverTimestamp(value) {
+  if (value == null || value === "") return Date.now();
+  // Older Flask responses serialize UTC database timestamps without their offset.
+  const offsetless = typeof value === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value);
+  return new Date(offsetless ? value.replace(" ", "T") + "Z" : value).getTime();
+}
+
 const ALG_REVIEW_CUBE_DEFINITION = experimentalCube3x3x3KPuzzle;
 const ALG_REVIEW_ROTATION_SEQUENCES = [
   "",
@@ -455,7 +466,7 @@ class App extends React.Component {
       libraryEntries,
     });
     const label = fileLabel ? `-${fileLabel}` : "";
-    this.downloadBlobFile(blob, `jbld-backup${label}-${exportedAt.slice(0, 10)}.json`);
+    this.downloadBlobFile(blob, `jbld-backup${label}-${formatSydneyDateKey(exportedAt)}.json`);
 
     const solveCount = this.countSessionSolves(sessions);
     const algLibraryCount = libraryEntries.length;
@@ -1789,7 +1800,7 @@ class App extends React.Component {
 
   normalizeServerSolve = (solve) => ({
     ...solve,
-    date: solve && solve.date ? new Date(solve.date).getTime() : Date.now(),
+    date: serverTimestamp(solve?.date),
     DNF: isDnfValue(solve && solve.DNF),
   });
 
@@ -1798,8 +1809,8 @@ class App extends React.Component {
     name: session.name,
     puzzleType: session.puzzle_type,
     scrambleType: session.scramble_type,
-    createdAt: session.created_at ? new Date(session.created_at).getTime() : Date.now(),
-    updatedAt: session.updated_at ? new Date(session.updated_at).getTime() : Date.now(),
+    createdAt: serverTimestamp(session.created_at),
+    updatedAt: serverTimestamp(session.updated_at),
     solves: Array.isArray(session.solves) ? session.solves.map(this.normalizeServerSolve) : [],
   });
 
@@ -4082,7 +4093,7 @@ class App extends React.Component {
     const label = this.formatSolveResultLabel(solve);
     const memo = this.formatSplitTime(solve.memo_time);
     const exec = this.formatSplitTime(solve.exe_time);
-    const date = this.formatDateLine(solve.date);
+    const date = formatSydneyDateTime(solve.date, { includeYear: true });
     return (
       <article key={solve.id || solve.date} className="history_card history_card_interactive history_record">
         <button type="button" className="history_time_button" aria-label={`Adjust result ${label}`}
@@ -4283,16 +4294,18 @@ class App extends React.Component {
   };
 
   getDrillLastSeenBucketCounts = (records = [], now = Date.now()) => {
-    const values = (Array.isArray(records) ? records : [])
-      .map((record) => this.getDrillCurrentLastSeenAgeDays(record, now))
-      .filter((value) => Number.isFinite(value));
+    const end = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    const today = formatSydneyDateKey(end);
+    const times = (Array.isArray(records) ? records : []).map(this.getDrillRecordLastSeenTime);
+    const day = 24 * 60 * 60 * 1000;
+    const thisWeek = times.filter((time) => time >= end - 7 * day).length;
 
     return {
-      total: values.length,
-      today: values.filter((value) => value < 1).length,
-      thisWeek: values.filter((value) => value <= 7).length,
-      overWeek: values.filter((value) => value > 7).length,
-      overMonth: values.filter((value) => value > 30).length,
+      total: times.length,
+      today: times.filter((time) => formatSydneyDateKey(time) === today).length,
+      thisWeek,
+      overWeek: times.length - thisWeek,
+      overMonth: times.filter((time) => time < end - 30 * day).length,
     };
   };
 
@@ -5641,21 +5654,6 @@ class App extends React.Component {
       algReviewProgress: null,
     });
   };
-  formatDateLine = (dateValue) => {
-    const date = new Date(dateValue);
-    if (Number.isNaN(date.getTime())) {
-      return "--";
-    }
-
-    return date.toLocaleString([], {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  };
-
   getSolveDisplayNumber = (solve, solves) => {
     if (!solve || !Array.isArray(solves) || !solves.length) {
       return "--";
@@ -5845,7 +5843,7 @@ class App extends React.Component {
     return {
       title: this.formatSolveResultLabel(solve),
       solveNumber,
-      date: this.formatDateLine(solve.date),
+      date: formatSydneyDateTime(solve.date, { includeYear: true }),
       memoTime: this.formatSplitTime(solve.memo_time),
       execTime: this.formatSplitTime(solve.exe_time),
       metrics: [
@@ -6573,14 +6571,11 @@ class App extends React.Component {
     this.setState({ renderTable: new_table });
   };
   generateCsvURL = (solve_stats, averages) => {
-    let copy_solve_stats = [...solve_stats];
-    copy_solve_stats = [...copy_solve_stats].map(function (x) {
-      let obj;
-      obj = { ...x };
-      obj["date"] = new Date(x["date"]);
-      return obj;
-    });
-    let items = copy_solve_stats;
+    let items = solve_stats.map((solve) => ({
+      ...solve,
+      date: formatSydneyIso(solve.date),
+      ...(solve.updatedAt != null && { updatedAt: formatSydneyIso(solve.updatedAt) }),
+    }));
     const replacer = (key, value) => (value === null ? "" : value); // specify how you want to handle null values here
     let header = Object.keys(items[0]);
     const csv_solves = [
@@ -6882,21 +6877,11 @@ class App extends React.Component {
     }
   };
   handle_onStart_timer = (timer_start) => {
-    this.setState({ timeStart: timer_start, moves_to_show: "" });
-    let parse_setting_new = { ...this.state.parse_settings };
-    var options = {
-      hour: "2-digit",
-      minute: "2-digit",
-      year: "numeric",
-      month: "numeric",
-      day: "numeric",
-    };
-    var today = new Date();
-    parse_setting_new["DATE_SOLVE"] = today.toLocaleDateString(
-      "en-US",
-      options
-    );
-    this.setState({ parse_settings: parse_setting_new });
+    this.setState({
+      timeStart: timer_start,
+      moves_to_show: "",
+      parse_settings: { ...this.state.parse_settings, DATE_SOLVE: formatSydneyDateTime(timer_start, { includeYear: true }) },
+    });
     this.handle_solve_status("Memo");
   };
   makeid = (length) => {
@@ -7466,33 +7451,6 @@ class App extends React.Component {
       .filter(({ time_solve }) => Number.isFinite(parseFloat(time_solve)))
       .sort((a, b) => parseFloat(b.time_solve) - parseFloat(a.time_solve))
       .slice(0, 3);
-    const formatDate = (dateValue) =>
-      new Date(dateValue).toLocaleString([], {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
-    const formatHistoryDate = (dateValue) => {
-      const date = new Date(dateValue);
-      if (Number.isNaN(date.getTime())) {
-        return "--";
-      }
-
-      const parts = new Intl.DateTimeFormat("en-AU", {
-        day: "numeric",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }).formatToParts(date);
-      const getPart = (type) => {
-        const part = parts.find((entry) => entry.type === type);
-        return part ? part.value : "";
-      };
-
-      return `${getPart("day")} ${getPart("month")}, ${getPart("hour")}:${getPart("minute")}`;
-    };
     const buildChartPath = (times) =>
       times.length > 1
         ? (() => {
@@ -7614,7 +7572,7 @@ class App extends React.Component {
         drillStatsRecords,
         this.state.drillStatsPieceType
       );
-      const drillLastSeenCounts = this.getDrillLastSeenBucketCounts(filteredDrillStatsRecords);
+      const drillLastSeenCounts = drillTab === "stats" && this.getDrillLastSeenBucketCounts(filteredDrillStatsRecords);
       const drillRustiestRecords = this.getDrillRustiestRecords(filteredDrillStatsRecords, 5);
       const lastReviewEntry = reviewMode ? this.state.drillLastCommEntry : null;
       const lastReviewMoves = reviewMode && Array.isArray(this.state.drillLastCommMoves)
@@ -7963,7 +7921,7 @@ class App extends React.Component {
                           performedAlg,
                           statusLabel,
                           statusKey,
-                          footerLabel: formatHistoryDate(record.completedAt),
+                          footerLabel: formatSydneyDateTime(record.completedAt),
                         });
                       })
                     ) : (
@@ -8146,7 +8104,7 @@ class App extends React.Component {
                   </div>
                   <div className="study_problem_side">
                     <strong>{this.convert_sec_to_format(solve.time_solve)}</strong>
-                    <span>{formatDate(solve.date)}</span>
+                    <span>{formatSydneyDateTime(solve.date)}</span>
                   </div>
                 </article>
               ))
@@ -8200,7 +8158,7 @@ class App extends React.Component {
                       ) : null}
                       {entry.notes ? <div className="study_library_entry_alg">Notes: {entry.notes}</div> : null}
                       {entry.last_seen_at ? (
-                        <div className="study_library_entry_alg">Last seen: {formatHistoryDate(entry.last_seen_at)}</div>
+                        <div className="study_library_entry_alg">Last seen: {formatSydneyDateTime(entry.last_seen_at)}</div>
                       ) : null}
                     </div>
                   ))}
@@ -8299,7 +8257,7 @@ class App extends React.Component {
                     </div>
                     {entry.description ? <div className="study_library_entry_alg">{entry.description}</div> : null}
                     {entry.last_seen_at ? (
-                      <div className="study_library_entry_alg">Last seen {formatHistoryDate(entry.last_seen_at)}</div>
+                      <div className="study_library_entry_alg">Last seen {formatSydneyDateTime(entry.last_seen_at)}</div>
                     ) : null}
                   </div>
                 ))}
@@ -8393,7 +8351,7 @@ class App extends React.Component {
                 const categoryLabel = this.formatAlgLibraryCategory(entry.category);
                 const cardTypeLabel = [pieceLabel, categoryLabel].filter(Boolean).join(" · ");
                 const lastSeenLabel = entry.last_seen_at && new Date(entry.last_seen_at).getTime() !== Date.parse(DEFAULT_ALG_LAST_SEEN_AT)
-                  ? formatHistoryDate(entry.last_seen_at) : "";
+                  ? formatSydneyDateTime(entry.last_seen_at) : "";
                 const displayMemoWord = this.getAlgLibraryDisplayMemoWord(entry);
                 const isSpecialEntry = this.isAlgLibrarySpecialEntry(entry);
 
@@ -8540,7 +8498,7 @@ class App extends React.Component {
                   performedAlg: usedAlg,
                   statusLabel,
                   statusKey,
-                  footerLabel: entry.solveDate ? formatHistoryDate(entry.solveDate) : "",
+                  footerLabel: entry.solveDate ? formatSydneyDateTime(entry.solveDate) : "",
                 });
               })
             ) : (
@@ -8579,7 +8537,7 @@ class App extends React.Component {
                         </div>
                         <div className="stats_comm_meta">
                           Seen {entry.count} {entry.count === 1 ? "time" : "times"}
-                          {entry.lastSeen ? ` | ${formatHistoryDate(entry.lastSeen)}` : ""}
+                          {entry.lastSeen ? ` | ${formatSydneyDateTime(entry.lastSeen)}` : ""}
                         </div>
                       </div>
                       <div className="stats_comm_metrics">
@@ -8752,7 +8710,7 @@ class App extends React.Component {
                         </div>
                         <div className="stats_comm_meta">
                           Seen {entry.count} {entry.count === 1 ? "time" : "times"}
-                          {entry.lastSeen ? ` • ${formatHistoryDate(entry.lastSeen)}` : ""}
+                          {entry.lastSeen ? ` • ${formatSydneyDateTime(entry.lastSeen)}` : ""}
                         </div>
                       </div>
                       <div className="stats_comm_metrics">
@@ -8797,7 +8755,7 @@ class App extends React.Component {
               <div><dt>Memo avg</dt><dd>{this.formatSummaryValue(this.state.averages.memo)}</dd></div>
             </dl>
             <div className="session_latest">
-              <span>Latest attempt{latestSolve ? <small>{formatDate(latestSolve.date)}</small> : null}</span>
+              <span>Latest attempt{latestSolve ? <small>{formatSydneyDateTime(latestSolve.date)}</small> : null}</span>
               <strong>{latestSessionTime}</strong>
             </div>
             <section className="session_directory">
@@ -8936,7 +8894,7 @@ class App extends React.Component {
                         </div>
                         <div className="stats_comm_meta">
                           Seen {entry.count} {entry.count === 1 ? "time" : "times"}
-                          {entry.lastSeen ? ` | ${formatHistoryDate(entry.lastSeen)}` : ""}
+                          {entry.lastSeen ? ` | ${formatSydneyDateTime(entry.lastSeen)}` : ""}
                         </div>
                       </div>
                       <div className="stats_comm_metrics">
@@ -8976,7 +8934,7 @@ class App extends React.Component {
               <div><dt>Edges only</dt><dd>{practiceEdgesCount}</dd></div>
               <div><dt>Corners only</dt><dd>{practiceCornersCount}</dd></div>
               <div>
-                <dt>Latest attempt{latestPracticeSolve ? <small>{formatDate(latestPracticeSolve.date)}</small> : null}</dt>
+                <dt>Latest attempt{latestPracticeSolve ? <small>{formatSydneyDateTime(latestPracticeSolve.date)}</small> : null}</dt>
                 <dd>{latestPracticeSolve ? this.formatSolveResultLabel(latestPracticeSolve) : "—"}</dd>
               </div>
               <div><dt>Current scramble type</dt><dd>{this.getPracticeLabel()}</dd></div>
