@@ -62,12 +62,12 @@
 .trace_cube_face_U { transform: rotateX(90deg) translateZ(calc(var(--trace-side) / 2)); }
 .trace_cube_face_D { transform: rotateX(-90deg) translateZ(calc(var(--trace-side) / 2)); }
 
-.trace_cube_face [data-color="white"]  { --plastic: #f4f6f3; }
-.trace_cube_face [data-color="yellow"] { --plastic: #ffe143; }
-.trace_cube_face [data-color="green"]  { --plastic: #18c47c; }
-.trace_cube_face [data-color="blue"]   { --plastic: #348ff1; }
-.trace_cube_face [data-color="orange"] { --plastic: #ff8c40; }
-.trace_cube_face [data-color="red"]    { --plastic: #f34a59; }
+:is(.trace_cube_face, .recognition_piece) [data-color="white"]  { --plastic: #f4f6f3; }
+:is(.trace_cube_face, .recognition_piece) [data-color="yellow"] { --plastic: #ffe143; }
+:is(.trace_cube_face, .recognition_piece) [data-color="green"]  { --plastic: #18c47c; }
+:is(.trace_cube_face, .recognition_piece) [data-color="blue"]   { --plastic: #348ff1; }
+:is(.trace_cube_face, .recognition_piece) [data-color="orange"] { --plastic: #ff8c40; }
+:is(.trace_cube_face, .recognition_piece) [data-color="red"]    { --plastic: #f34a59; }
 
 .trace_cube_sticker {
   --roundover: calc(var(--trace-side) * .035);
@@ -108,11 +108,6 @@
   border: clamp(1.3px, calc(var(--trace-side) * .014), 2.2px) solid #fff;
   border-radius: 50%;
   box-shadow: 0 0 0 1.3px #25343a, inset 0 0 0 1px #25343a;
-}
-.trace_cube_body[data-location-target="true"] .trace_cube_sticker[data-marked="true"]::after {
-  width: max(30%, 10px);
-  border-radius: 12%;
-  transform: rotate(45deg);
 }
 .trace_cube_controls { display: flex; justify-content: center; }
 .trace_cube_controls button {

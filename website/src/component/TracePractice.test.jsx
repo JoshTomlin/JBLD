@@ -7,11 +7,15 @@ jest.mock("cubing/alg", () => ({}));
 jest.mock("cubing/kpuzzle", () => ({}));
 jest.mock("cubing/puzzles", () => ({}));
 jest.mock("./TraceCube", () => ({ slotMap, highlight }) => (
-  <output data-testid="cube" data-marked={highlight} data-occupant={slotMap?.[highlight]} />
+  <div data-testid="prompt" data-marked={highlight} data-occupant={slotMap?.[highlight]} />
+));
+jest.mock("./RecognitionPiece", () => ({ sticker }) => (
+  <div data-testid="prompt" data-occupant={sticker} />
 ));
 
-const currentSlot = () => screen.getByTestId("cube").dataset.marked;
-const answer = () => DEFAULT_LETTER_PAIRS[screen.getByTestId("cube").dataset.occupant];
+const prompt = () => screen.getByTestId("prompt").dataset;
+const currentSlot = () => prompt().marked || prompt().occupant;
+const answer = () => DEFAULT_LETTER_PAIRS[prompt().occupant];
 const pad = () => within(screen.getByRole("group", { name: "Letter pad" }));
 const tapLetter = (name) => fireEvent.click(pad().getByRole("button", { name, exact: true }));
 const pressKey = (key) => fireEvent.keyDown(document.body, { key });
@@ -21,6 +25,7 @@ afterEach(() => jest.restoreAllMocks());
 it("offers four rows of six assigned Speffz letters and advances immediately on a correct tap", () => {
   render(<TracePractice />);
   expect(screen.queryByRole("textbox")).toBeNull();
+  expect(prompt().marked).toBeUndefined();
   const keys = pad().getAllByRole("button");
   const letters = keys.map((key) => key.textContent);
   expect(letters).toHaveLength(24);
@@ -61,7 +66,8 @@ it("marks each rejected tap or hardware letter, keeps reveal available and accep
   expect(key.hasAttribute("data-rejected")).toBe(false);
   tapLetter(wrong);
   expect(markedKey()).toBe(revealedKey);
-  expect(screen.getByText(start + " · " + correct)).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain(correct);
+  expect(screen.getByRole("status").textContent).not.toContain(start + " · ");
   expect(screen.getByRole("button", { name: "Next" }).disabled).toBe(false);
   fireEvent.click(revealedKey);
   expect(markedKey()).toBeNull();
@@ -70,7 +76,7 @@ it("marks each rejected tap or hardware letter, keeps reveal available and accep
   expect(screen.getByText("0/1 first try")).toBeTruthy();
 });
 
-it("lets the tracer choose the exact corner sticker when two break positions share a label", () => {
+it("automatically picks a corner break even when two possible opening stickers share a letter", () => {
   render(<TracePractice settings={{ LETTER_PAIRS_DICT: { DBL: "Same", DBR: "Same" } }} />);
   fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
   // The buffer corner is twisted in place and the two back-down corners are swapped.
@@ -80,15 +86,13 @@ it("lets the tracer choose the exact corner sticker when two break positions sha
   expect(answer()).toBe("J");
   tapLetter("J");
 
-  const choices = within(screen.getByRole("group", { name: "Choose cycle break" }));
-  const buttons = choices.getAllByRole("button");
-  expect(buttons).toHaveLength(24);
-  expect(buttons.filter((button) => !button.disabled)).toHaveLength(6);
-  expect(choices.getByRole("button", { name: "C · UFR" }).disabled).toBe(true);
-  expect(choices.getByRole("button", { name: "Same · DBL" }).disabled).toBe(false);
-  fireEvent.click(choices.getByRole("button", { name: "Same · DBR" }));
-  expect(currentSlot()).toBe("DBR");
-  expect(screen.getByRole("group", { name: "Letter pad" })).toBeTruthy();
+  expect(screen.queryByRole("group", { name: "Choose cycle break" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Suggest" })).toBeNull();
+  expect(screen.getByText("Cycle break")).toBeTruthy();
+  const occupant = prompt().occupant;
+  const expected = ["DBL", "DBR"].includes(occupant) ? "Same" : DEFAULT_LETTER_PAIRS[occupant];
+  tapLetter(expected);
+  expect(currentSlot()).toBe(occupant);
 });
 
 it("keeps one active key for each distinct configured label, preserving its spelling", () => {
@@ -108,7 +112,7 @@ it("follows the indicated sticker from the configured buffer after revealing a t
   render(<TracePractice settings={{ EDGES_BUFFER: "RU" }} />);
   fireEvent.click(screen.getByRole("button", { name: "Trace pair" }));
   expect(currentSlot()).toBe("RU");
-  const firstTarget = screen.getByTestId("cube").dataset.occupant;
+  const firstTarget = prompt().occupant;
   const firstLetter = answer();
   fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
   expect(screen.getByText(`${firstTarget} · ${firstLetter}`)).toBeTruthy();
@@ -185,7 +189,7 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   jest.spyOn(performance, "now").mockImplementation(() => now);
   render(<TracePractice />);
   fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
-  // Swap two non-buffer corners so choosing their cycle break takes measurable time.
+  // Swap two non-buffer corners so the timed round includes an automatic break.
   jest.spyOn(Math, "random").mockReturnValue(.999).mockReturnValueOnce(.8);
   expect(screen.queryByRole("timer")).toBeNull();
   expect(screen.queryByRole("group", { name: "Letter pad" })).toBeNull();
@@ -193,22 +197,16 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   fireEvent.click(screen.getByRole("button", { name: "Start timed" }));
   const start = now;
   let cornerTime = null;
-  let selections = 0;
+  let breaks = 0;
   let reads = 0;
   while (!screen.queryByRole("region", { name: "Trace result" })) {
-    expect(selections + reads).toBeLessThan(40);
+    expect(reads).toBeLessThan(40);
     const corner = Boolean(screen.queryByText(/^Corners · \d+ of \d+$/));
     if (!corner && cornerTime === null) cornerTime = now - start;
     now += corner ? 400 : 700;
-    const choices = screen.queryByRole("group", { name: "Choose cycle break" });
-    if (choices) {
-      const enabled = within(choices).getAllByRole("button").find((button) => !button.disabled);
-      fireEvent.click(enabled);
-      selections++;
-    } else {
-      tapLetter(answer());
-      reads++;
-    }
+    if (screen.queryByText("Cycle break")) breaks++;
+    tapLetter(answer());
+    reads++;
   }
   expect(cornerTime).toBeGreaterThan(0);
   const expectedTotal = ((now - start) / 1000).toFixed(2);
@@ -217,7 +215,7 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   expect(screen.getByLabelText("Total time").textContent).toBe(expectedTotal);
   expect(screen.getByLabelText("Corners time").textContent).toBe((cornerTime / 1000).toFixed(2));
   expect(screen.getByLabelText("Edges time").textContent).toBe((Number(expectedTotal) - cornerTime / 1000).toFixed(2));
-  expect(selections).toBeGreaterThan(0);
+  expect(breaks).toBeGreaterThan(0);
   expect(screen.getByText(`${reads}/${reads} first try`)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "New scramble" }));
   fireEvent.click(screen.getByRole("button", { name: "Untimed" }));

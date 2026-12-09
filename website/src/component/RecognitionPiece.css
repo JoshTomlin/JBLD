@@ -1,0 +1,60 @@
+.recognition_piece {
+  --piece-side: clamp(54px, min(22vw, 12vh), 100px);
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  height: calc(var(--piece-side) * 2.35);
+  perspective: 620px;
+}
+.recognition_piece::before {
+  content: "";
+  position: absolute;
+  top: 86%;
+  width: calc(var(--piece-side) * 1.45);
+  height: calc(var(--piece-side) * .12);
+  background: radial-gradient(ellipse, #060a0e70, transparent 70%);
+}
+.recognition_piece_body {
+  width: var(--piece-side);
+  height: var(--piece-side);
+  transform-style: preserve-3d;
+  transform: rotateX(-32deg);
+}
+.recognition_piece_body[data-piece="corner"] { transform: rotateX(-32deg) rotateY(-38deg); }
+.recognition_face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 8%;
+  backface-visibility: hidden;
+  background-color: var(--plastic);
+  background-image:
+    linear-gradient(145deg, #ffffff16, transparent 60%, #1118201c),
+    linear-gradient(var(--face-shade), var(--face-shade));
+  box-shadow: inset 1px 1px 2px #ffffff52, inset -1px -1px 2px #16202738;
+}
+.recognition_face[data-side="top"] {
+  --face-shade: transparent;
+  transform: rotateX(90deg) translateZ(calc(var(--piece-side) / 2));
+}
+.recognition_face[data-side="front"] {
+  --face-shade: #18222c0d;
+  transform: translateZ(calc(var(--piece-side) / 2));
+}
+.recognition_face[data-side="right"] {
+  --face-shade: #18222c2c;
+  transform: rotateY(90deg) translateZ(calc(var(--piece-side) / 2));
+}
+.recognition_face[data-marked="true"]::after {
+  content: "";
+  width: 25%;
+  aspect-ratio: 1;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px #25343a, inset 0 0 0 1px #25343a;
+}
+@media (min-width: 540px) and (max-height: 500px) and (orientation: landscape) {
+  .recognition_piece { grid-area: cube; }
+}

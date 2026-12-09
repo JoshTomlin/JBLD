@@ -161,12 +161,6 @@
   white-space: nowrap;
 }
 .trace_letter_pad button:disabled { background: transparent; color: var(--text-faint); opacity: .45; cursor: default; }
-.trace_break_picker small {
-  display: block;
-  font-size: .65rem;
-  line-height: 1.1;
-  font-weight: 400;
-}
 
 .trace_result { min-height: 1.65rem; align-items: baseline; padding-top: .25rem; }
 .trace_feedback { overflow-wrap: anywhere; }

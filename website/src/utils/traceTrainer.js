@@ -130,71 +130,44 @@ function createFullRound(settings, random) {
   return { mode: "full", slotMap, targets: phases.flatMap((phase) => phase.targets), phases, hasParity: corners.odd };
 }
 
-function followSticker(session, source, cycleStart) {
-  const { pieceType, buffer, letters } = session.phases[session.phaseIndex];
+function fullTraceReads(phase, slotMap) {
+  const { pieceType, buffer, targets, letters } = phase;
   const index = pieceType === "corner" ? cornerStickers : edgeStickers;
-  const sticker = session.slotMap[source];
-  const closesCycle = index[sticker].pieceIndex === index[cycleStart].pieceIndex;
-  return { ...session, cycleStart, prompt: {
-    kind: "trace", pieceType, buffer, source, sticker, letter: letters[sticker], choices: [],
-    closesCycle, closesBuffer: closesCycle && cycleStart === buffer,
-  } };
-}
-
-function startTracePhase(session, phaseIndex) {
-  const phase = session.phases[phaseIndex];
-  const next = { ...session, phaseIndex, prompt: null, cycleStart: null };
-  return phase ? followSticker(next, phase.buffer, phase.buffer) : next;
+  const cycleStarts = [buffer, ...targets.filter((target) => target.isCycleBreak).map((target) => target.sticker)];
+  const reads = [];
+  for (const start of cycleStarts) {
+    let source = start;
+    let closesCycle;
+    // Read each occupant until the starting cubie returns, even if its sticker is turned.
+    do {
+      const sticker = slotMap[source];
+      closesCycle = index[sticker].pieceIndex === index[start].pieceIndex;
+      reads.push({
+        pieceType, buffer, source, sticker, letter: letters[sticker],
+        startsAtBreak: source === start && start !== buffer,
+        closesCycle, closesBuffer: closesCycle && start === buffer,
+      });
+      source = sticker;
+    } while (!closesCycle);
+  }
+  return reads;
 }
 
 export function startFullTrace(round) {
-  const phases = round.phases.map((phase) => ({
-    ...phase, targetCount: phase.targets.length, targets: [], parityLetter: null,
-    recommendedBreaks: phase.targets.filter((target) => target.isCycleBreak).map((target) => target.sticker),
-  }));
-  return startTracePhase({ slotMap: round.slotMap, hasParity: round.hasParity, phases }, 0);
-}
-
-function remainingBreakChoices(slotMap, phase) {
-  const index = phase.pieceType === "corner" ? cornerStickers : edgeStickers;
-  const visited = new Set(phase.targets.map(({ sticker }) => index[sticker].pieceIndex));
-  visited.add(index[phase.buffer].pieceIndex);
-  // A cubie already in its own slot is either solved or an orientation-only case.
-  return Object.entries(phase.letters)
-    .filter(([slot]) => !visited.has(index[slot].pieceIndex) && index[slot].pieceIndex !== index[slotMap[slot]].pieceIndex)
-    .map(([sticker, letter]) => ({ sticker, letter }));
+  const phases = round.phases.map((phase) => ({ ...phase, reads: fullTraceReads(phase, round.slotMap) }));
+  return { slotMap: round.slotMap, hasParity: round.hasParity, phases, phaseIndex: 0, readIndex: 0, prompt: phases[0].reads[0] };
 }
 
 export function advanceFullTrace(session, sticker) {
-  const { prompt, phaseIndex, slotMap } = session;
-  if (!prompt) return session;
-  const selecting = prompt.kind === "break";
-  const accepted = selecting ? prompt.choices.some((choice) => choice.sticker === sticker) : prompt.sticker === sticker;
-  if (!accepted) return session;
-
-  let phase = session.phases[phaseIndex];
-  let next = session;
-  if (!prompt.closesBuffer) {
-    // The opening and closing stickers of a disjoint cycle both belong in memo.
-    // The buffer's own sticker only confirms the end of its first cycle.
-    const target = { pieceType: phase.pieceType, buffer: phase.buffer, source: selecting ? sticker : prompt.source,
-      sticker, letter: phase.letters[sticker], isCycleBreak: selecting };
-    const targets = [...phase.targets, target];
-    phase = { ...phase, targets, parityLetter: targets.length % 2 ? target.letter : null };
-    const phases = session.phases.slice();
-    phases[phaseIndex] = phase;
-    next = { ...session, phases };
+  if (!session.prompt || sticker !== session.prompt.sticker) return session;
+  let { phaseIndex, readIndex } = session;
+  readIndex += 1;
+  if (readIndex === session.phases[phaseIndex].reads.length) {
+    phaseIndex += 1;
+    readIndex = 0;
   }
-
-  if (!prompt.closesCycle) return followSticker(next, sticker, selecting ? sticker : session.cycleStart);
-  const choices = remainingBreakChoices(slotMap, phase);
-  if (!choices.length) return startTracePhase(next, phaseIndex + 1);
-  const suggestedSticker = phase.recommendedBreaks.find((id) => choices.some((choice) => choice.sticker === id));
-  return { ...next, cycleStart: null, prompt: {
-    kind: "break", pieceType: phase.pieceType, buffer: phase.buffer, choices,
-    suggestedSticker: suggestedSticker || choices[0].sticker,
-    source: null, sticker: null, letter: null, closesCycle: false, closesBuffer: false,
-  } };
+  const prompt = session.phases[phaseIndex]?.reads[readIndex] || null;
+  return { ...session, phaseIndex, readIndex, prompt };
 }
 
 export function createTraceRound({

@@ -17,24 +17,16 @@ it("renders all stickers and maps an oriented scrambled corner to its visible co
   expect(getByRole("img").getAttribute("aria-label")).toContain("Marked sticker: blue.");
 });
 
-it("marks a cycle break by its ordered home colors and the next trace target by its occupant", () => {
-  const props = { slotMap: { URB: "BUR", RBU: "URB", BUR: "RBU" }, highlight: "URB", orientation: "yellow-green" };
-  const view = render(<TraceCube {...props} locationTarget />);
-  const cube = view.getByRole("img");
-  expect(cube.getAttribute("aria-label")).toContain("Marked home slot on yellow, then orange, then blue.");
-  expect(cube.getAttribute("data-location-target")).toBe("true");
-  view.rerender(<TraceCube {...props} />);
-  expect(cube.getAttribute("aria-label")).toContain("Marked sticker: blue.");
-  expect(cube.getAttribute("data-location-target")).toBe("false");
-  view.rerender(<TraceCube orientation="yellow-green" />);
-  expect(cube.getAttribute("aria-label")).toBe("Cube with yellow top and green front.");
+it("describes the unmarked cube before a scramble starts", () => {
+  const view = render(<TraceCube orientation="yellow-green" />);
+  expect(view.getByRole("img").getAttribute("aria-label")).toBe("Cube with yellow top and green front.");
   expect(view.container.querySelector('[data-marked="true"]')).toBeNull();
 });
 
 it.each([
   ["edge", "UF", "UF", "BR", { UF: "BR", FU: "RB", BR: "UF", RB: "FU" }, "yellow-green"],
   ["corner", "URB", "UBR", "FDR", { URB: "FDR", RBU: "DRF", BUR: "RFD", FDR: "URB", DRF: "RBU", RFD: "BUR" }, "red-white"],
-])("preserves the visible scramble and camera at a %s cycle break and its following target",
+])("preserves the scramble when the %s marker moves to another slot",
   (_pieceType, highlight, cell, occupant, slotMap, orientation) => {
     const props = { highlight, slotMap, orientation };
     const view = render(<TraceCube {...props} />);
@@ -44,19 +36,12 @@ it.each([
     const live = facelets();
     expect(live[cell]).toBe(live[occupant[0]]);
     expect(live[cell]).not.toBe(live[cell[0]]);
-    fireEvent.click(view.getByRole("button", { name: "Rotate left" }));
-    const camera = view.getByRole("img").style.transform;
-
-    view.rerender(<TraceCube {...props} locationTarget />);
-    expect(facelets()).toEqual(live);
-    expect(view.getByRole("img").getAttribute("aria-label")).toContain(`Cycle break at ${highlight}.`);
     expect(mark()).toBe(cell);
-    expect(view.getByRole("img").style.transform).toBe(camera);
-
-    view.rerender(<TraceCube {...props} />);
+    view.rerender(<TraceCube {...props} highlight={occupant} />);
     expect(facelets()).toEqual(live);
-    expect(mark()).toBe(cell);
-    expect(view.getByRole("img").style.transform).toBe(camera);
+    expect(mark()[0]).toBe(occupant[0]);
+    expect(mark().split("").sort()).toEqual(occupant.split("").sort());
+    expect(view.getByRole("img").getAttribute("aria-label")).toContain(`Marked sticker: ${live[cell[0]]}.`);
   }
 );
 
