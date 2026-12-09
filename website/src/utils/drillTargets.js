@@ -42,13 +42,16 @@ export function getDrillTargetGroups(pieceType, settings = {}, { includeBuffer =
   if (!groups) return [];
 
   const scheme = readLetterScheme(settings.LETTER_PAIRS_DICT);
+  const savedLetter = (key) => typeof scheme[key] === "string" ? scheme[key].trim() : "";
   const buffer = pieceType === "corner" ? settings.CORNER_BUFFER || "UFR" : settings.EDGES_BUFFER || "UF";
   const bufferFaces = String(buffer).trim().toUpperCase().split("").sort().join("");
   return groups.map((group) => {
-    const stickers = group.map((id) => ({
-      id,
-      letter: typeof scheme[id] === "string" && scheme[id].trim() ? scheme[id].trim() : DEFAULT_LETTER_PAIRS[id],
-    }));
+    const stickers = group.map((id) => {
+      // UBR and URB name the same upper sticker. Its first face stays fixed.
+      const alternate = id.length === 3 ? id[0] + id[2] + id[1] : null;
+      const letter = savedLetter(id) || (alternate && savedLetter(alternate)) || DEFAULT_LETTER_PAIRS[id];
+      return { id, letter };
+    });
     return { piece: stickers[0].id, stickers };
   }).filter(({ piece }) => includeBuffer || piece.split("").sort().join("") !== bufferFaces);
 }

@@ -60,11 +60,11 @@ export default function MemoTracePrompt({ round, settings = {}, onComplete }) {
             Reveal
           </button>
         </div>
-        <LetterPad letters={letters} onLetter={checkAnswer} rejection={rejection} />
+        <LetterPad letters={letters} onLetter={checkAnswer} rejection={rejection} revealedLetter={revealed && step.letter} />
         <div className="trace_result" role="status" aria-live="polite" aria-atomic="true">
           <span className="trace_feedback">
             {prefix && (!revealed || rejection) && <span>{prefix}{cue && " · "}</span>}
-            {cue && <span className={rejection ? "trace_missed" : undefined}>{cue}</span>}
+            {cue && <span className={rejection && !revealed ? "trace_missed" : undefined}>{cue}</span>}
             {rejection && <span className="trace_feedback_detail">
               {revealed ? " Try again." : ""} {rejection.letter}, attempt {rejection.attempt}.
             </span>}

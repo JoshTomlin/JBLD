@@ -38,6 +38,7 @@ it("keeps the traced prefix and the revealed second letter through retries", () 
   fireEvent.click(view.getByRole("button", { name: "Reveal" }));
   fireEvent.click(wrong);
   expect(view.getByRole("status").textContent).toContain("△ · Br");
+  expect(pad.getByRole("button", { name: "Br" }).getAttribute("aria-current")).toBe("true");
   fireEvent.click(view.getByRole("button", { name: "Reveal" }));
   expect(view.getByText("UF buffer · 2 of 2")).toBeTruthy();
   expect(onComplete).toHaveBeenCalledTimes(0);

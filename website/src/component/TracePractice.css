@@ -124,6 +124,11 @@
   .trace_reveal:hover { background: var(--bg-soft); }
 }
 .trace_letter_pad button:enabled:active { background: var(--line); border-color: var(--text-dim); }
+.trace_letter_pad button:enabled[aria-current="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
 .trace_letter_pad button:enabled[data-rejected="true"] {
   border-color: var(--danger);
   color: var(--danger);

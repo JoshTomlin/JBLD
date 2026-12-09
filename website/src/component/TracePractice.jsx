@@ -20,7 +20,7 @@ export function useLetterRejection() {
     : null, null);
 }
 
-export function LetterPad({ letters, onLetter, disabled = false, rejection = null }) {
+export function LetterPad({ letters, onLetter, disabled = false, rejection = null, revealedLetter }) {
   const tokens = new Map();
   for (const letter of letters) {
     const key = normalize(letter);
@@ -28,10 +28,12 @@ export function LetterPad({ letters, onLetter, disabled = false, rejection = nul
   }
   const keys = Array.from(tokens.keys()).sort((a, b) => a.localeCompare(b));
   const rejectedKey = rejection ? normalize(rejection.letter) : null;
+  const revealedKey = revealedLetter ? normalize(revealedLetter) : null;
   return (
     <div className="trace_letter_pad" role="group" aria-label="Letter pad">
       {keys.map((key) => (
-        <button key={key} type="button" disabled={disabled} data-rejected={key === rejectedKey || undefined}
+        <button key={key} type="button" disabled={disabled} aria-current={key === revealedKey || undefined}
+          data-rejected={key === rejectedKey || undefined}
           onClick={() => onLetter(tokens.get(key))}>
           {tokens.get(key)}
           {key === rejectedKey && <span className="trace_key_error" aria-hidden="true" key={rejection.attempt} />}
@@ -255,9 +257,9 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
             ))}
           </div>
         )}
-        <LetterPad letters={letters} onLetter={checkAnswer} rejection={rejection} />
+        <LetterPad letters={letters} onLetter={checkAnswer} rejection={rejection} revealedLetter={revealed && step.letter} />
         <div className="trace_result">
-          <span className={rejection ? "trace_feedback trace_missed" : "trace_feedback"}
+          <span className={rejection && !revealed ? "trace_feedback trace_missed" : "trace_feedback"}
             role="status" aria-live="polite" aria-atomic="true">
             {step.isCycleBreak && <span className="trace_break_cue">Cycle break · </span>}
             {typed || cue}

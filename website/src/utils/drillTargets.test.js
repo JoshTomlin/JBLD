@@ -61,6 +61,17 @@ it("uses complete tokens from the saved scheme, including an inverse with a mult
   expect(filterDrillTargets(rows, groups, ["UBR"], true)).toEqual([rows[0], rows[1]]);
 });
 
+it("reads alternate corner names from a saved scheme without swapping sticker faces", () => {
+  const scheme = { URB: " Top ", BUR: " Back ", BRU: "unused", RBU: " ", RUB: "Right", BU: "back edge" };
+  const settings = { LETTER_PAIRS_DICT: JSON.stringify(scheme) };
+  const groups = getDrillTargetGroups("corner", settings);
+  expect(groups.find(({ piece }) => piece === "UBR").stickers).toEqual([
+    { id: "UBR", letter: "Top" }, { id: "BUR", letter: "Back" }, { id: "RBU", letter: "Right" },
+  ]);
+  expect(getDrillTargetGroups("edge", settings).find(({ piece }) => piece === "UB").stickers)
+    .toEqual([{ id: "UB", letter: "A" }, { id: "BU", letter: "back edge" }]);
+});
+
 it("leaves unrestricted drills and special cases alone", () => {
   expect(filterDrillTargets(cornerEntries, corners, [], true)).toBe(cornerEntries);
   for (const special of ["flip", "twist", "parity"]) {
