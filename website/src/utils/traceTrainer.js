@@ -63,23 +63,44 @@ function swap(permutation, a, b) {
   [permutation[a], permutation[b]] = [permutation[b], permutation[a]];
 }
 
-function randomOrbit(pieces, random) {
-  const orbit = solvedOrbit(pieces);
-  const { permutation, orientation } = orbit;
+function randomFullPermutation(size, random, requiredOdd) {
+  for (let attempt = 0; attempt < 64; attempt += 1) {
+    const permutation = Array.from({ length: size }, (_, slot) => slot);
+    let odd = false;
+    for (let i = size - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      if (i !== j) {
+        swap(permutation, i, j);
+        odd = !odd;
+      }
+    }
+    // Check fixed pieces after matching parity; the swap can return a piece home.
+    if (requiredOdd !== undefined && odd !== requiredOdd) {
+      swap(permutation, 0, 1);
+      odd = requiredOdd;
+    }
+    if (permutation.every((piece, slot) => piece !== slot)) return { permutation, odd };
+  }
+
+  // Both orbits have even size. One full cycle is odd; splitting off a
+  // two-cycle gives even parity and still moves every piece if draws repeat.
+  const permutation = Array.from({ length: size }, (_, slot) => (slot + 1) % size);
+  const odd = requiredOdd !== false;
+  if (!odd) swap(permutation, 0, 2);
+  return { permutation, odd };
+}
+
+function randomOrbit(pieces, random, requiredOdd) {
+  const { permutation, odd } = randomFullPermutation(pieces.length, random, requiredOdd);
   const faces = pieces[0].length;
-  let odd = false;
+  const orientation = [];
   let total = 0;
   for (let i = pieces.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(random() * (i + 1));
-    if (i !== j) {
-      swap(permutation, i, j);
-      odd = !odd;
-    }
     orientation[i] = Math.floor(random() * faces);
     total += orientation[i];
   }
   orientation[0] = (faces - total % faces) % faces;
-  return { orbit, odd };
+  return { orbit: { permutation, orientation }, odd };
 }
 
 function stickerLetters(groups) {
@@ -100,14 +121,7 @@ function buildTraceSteps(details, pieceType, buffer) {
 
 function createFullRound(settings, random) {
   const corners = randomOrbit(reidCornerOrder, random);
-  const edges = randomOrbit(reidEdgeOrder, random);
-  if (edges.odd !== corners.odd) swap(edges.orbit.permutation, 0, 1);
-  // Orientation-only phases are valid. If the entire cube lacks trace targets,
-  // give it a single even cycle so the drill can start without rerolling.
-  if ([corners, edges].every(({ orbit }) => orbit.permutation.every((piece, slot) => piece === slot))) {
-    const permutation = edges.orbit.permutation;
-    [permutation[0], permutation[1], permutation[2]] = [1, 2, 0];
-  }
+  const edges = randomOrbit(reidEdgeOrder, random, corners.odd);
   const rawMap = buildSlotStickerMapFromState({ CORNERS: corners.orbit, EDGES: edges.orbit });
   const slotMap = canonicalMap(rawMap);
   const cycleBreakPreferences = parseCycleBreakPreference(settings);

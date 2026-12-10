@@ -20,6 +20,13 @@ const pad = () => within(screen.getByRole("group", { name: "Letter pad" }));
 const tapLetter = (name) => fireEvent.click(pad().getByRole("button", { name, exact: true }));
 const pressKey = (key) => fireEvent.keyDown(document.body, { key });
 
+function seedFullScramble(seed) {
+  jest.spyOn(Math, "random").mockImplementation(() => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  });
+}
+
 afterEach(() => jest.restoreAllMocks());
 
 it("offers four rows of six assigned Speffz letters and advances immediately on a correct tap", () => {
@@ -77,21 +84,23 @@ it("marks each rejected tap or hardware letter, keeps reveal available and accep
 });
 
 it("automatically picks a corner break even when two possible opening stickers share a letter", () => {
-  render(<TracePractice settings={{ LETTER_PAIRS_DICT: { DBL: "Same", DBR: "Same" } }} />);
+  render(<TracePractice settings={{
+    LETTER_PAIRS_DICT: { DBL: "Same", DBR: "Same" }, RECOMMENDED_CYCLE_BREAK_PRIORITY: ["Same"],
+  }} />);
   fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
-  // The buffer corner is twisted in place and the two back-down corners are swapped.
-  jest.spyOn(Math, "random").mockReturnValue(.999).mockReturnValueOnce(.8);
+  // Both back-down corners are outside the UFR cycle and eligible for the first break.
+  seedFullScramble(1);
   fireEvent.click(screen.getByRole("button", { name: "Untimed" }));
   expect(currentSlot()).toBe("UFR");
-  expect(answer()).toBe("J");
-  tapLetter("J");
+  const currentAnswer = () => ["DBL", "DBR"].includes(prompt().occupant) ? "Same" : answer();
+  for (let i = 0; i < 8 && !screen.queryByText("Cycle break"); i++) tapLetter(currentAnswer());
 
   expect(screen.queryByRole("group", { name: "Choose cycle break" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Suggest" })).toBeNull();
   expect(screen.getByText("Cycle break")).toBeTruthy();
+  expect(["DBL", "DBR"]).toContain(currentSlot());
   const occupant = prompt().occupant;
-  const expected = ["DBL", "DBR"].includes(occupant) ? "Same" : DEFAULT_LETTER_PAIRS[occupant];
-  tapLetter(expected);
+  tapLetter(currentAnswer());
   expect(currentSlot()).toBe(occupant);
 });
 
@@ -189,8 +198,7 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   jest.spyOn(performance, "now").mockImplementation(() => now);
   render(<TracePractice />);
   fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
-  // Swap two non-buffer corners so the timed round includes an automatic break.
-  jest.spyOn(Math, "random").mockReturnValue(.999).mockReturnValueOnce(.8);
+  seedFullScramble(11);
   expect(screen.queryByRole("timer")).toBeNull();
   expect(screen.queryByRole("group", { name: "Letter pad" })).toBeNull();
   now += 12000;
@@ -216,6 +224,7 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   expect(screen.getByLabelText("Corners time").textContent).toBe((cornerTime / 1000).toFixed(2));
   expect(screen.getByLabelText("Edges time").textContent).toBe((Number(expectedTotal) - cornerTime / 1000).toFixed(2));
   expect(breaks).toBeGreaterThan(0);
+  expect(reads).toBe(20);
   expect(screen.getByText(`${reads}/${reads} first try`)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "New scramble" }));
   fireEvent.click(screen.getByRole("button", { name: "Untimed" }));

@@ -13,6 +13,7 @@ jest.mock("cubing/puzzles", () => ({}));
 const centerFaces = "URFDLB".split("");
 const allSlots = [...Object.keys(DEFAULT_LETTER_PAIRS), ...centerFaces].sort();
 const orientations = (name) => Array.from(name, (_, i) => toCanonicalStickerName(name.slice(i) + name.slice(0, i)));
+const pieceKey = (sticker) => sticker.split("").sort().join("");
 
 function seededRandom(seed) {
   let state = seed;
@@ -182,7 +183,6 @@ it("traces both phases of one legal scramble with the configured buffers, scheme
     RECOMMENDED_CYCLE_BREAK_PRIORITY: JSON.stringify(priority),
   };
   const parities = new Set();
-  const specials = new Set();
   let breaks = 0;
   for (let seed = 1; seed <= 12; seed += 1) {
     const round = createTraceRound({ mode: "full", settings, random: seededRandom(4740 + seed) });
@@ -197,6 +197,7 @@ it("traces both phases of one legal scramble with the configured buffers, scheme
       const pieces = phase.pieceType === "corner" ? reidCornerOrder : reidEdgeOrder;
       checkOrbit(slotMap, pieces, Number(hasParity));
       const cubies = pieces.map(orientations);
+      expect(cubies.every((slots) => !slots.includes(slotMap[slots[0]]))).toBe(true);
       const slotsAt = (sticker) => {
         const cubie = cubies.find((slots) => slots.includes(sticker));
         const i = cubie.indexOf(sticker);
@@ -229,60 +230,46 @@ it("traces both phases of one legal scramble with the configured buffers, scheme
           [remaining[b], remaining[t]] = [remaining[t], remaining[b]];
         }
       }
-      // Permutations are now solved. The first Reid sticker names any residual flip/twist.
-      expect(cubies.every((cubie) => cubie.includes(remaining[cubie[0]]))).toBe(true);
-      const expectedSpecials = cubies.filter(([first]) => remaining[first] !== first)
-        .map(([first]) => labels[first]);
-      expect(phase.orientationLetters).toEqual(expectedSpecials);
-      if (expectedSpecials.length) specials.add(phase.pieceType);
+      expect(cubies.flat().every((sticker) => remaining[sticker] === sticker)).toBe(true);
+      expect(phase.orientationLetters).toEqual([]);
       expect(phase.targets.length % 2).toBe(Number(hasParity));
       expect(phase.parityLetter).toBe(hasParity ? phase.targets[phase.targets.length - 1].letter : null);
     }
   }
   expect([...parities].sort()).toEqual([false, true]);
-  expect([...specials].sort()).toEqual(["corner", "edge"]);
   expect(breaks).toBeGreaterThan(0);
 });
 
-it("handles orientation-only phases and keeps a drill traceable when all permutations start solved", () => {
-  const round = createTraceRound({ mode: "full", random: () => 0.999 });
-  const [corners, edges] = round.phases;
-  expect(corners.targets).toHaveLength(0);
-  expect(corners.orientationLetters.length).toBeGreaterThan(0);
-  expect(edges.targets.length).toBeGreaterThan(0);
-  expect(round.targets).toEqual(edges.targets);
-  checkOrbit(round.slotMap, reidEdgeOrder);
-  checkOrbit(round.slotMap, reidCornerOrder);
+it.each([false, true])("still displaces every piece when the random draws repeatedly leave edges at home (odd parity %s)", (odd) => {
+  // For even parity, start the corner shuffle with two disjoint four-cycles.
+  // All subsequent shuffles draw the identity before any parity correction.
+  const firstDraws = odd ? [] : [4 / 8, 4 / 7, 4 / 6, 4 / 5, 0, 0, 0];
+  const round = createTraceRound({ mode: "full", random: () => firstDraws.shift() ?? 0.999 });
+  expect(round.hasParity).toBe(odd);
+  for (const pieces of [reidCornerOrder, reidEdgeOrder]) {
+    checkOrbit(round.slotMap, pieces, Number(odd));
+    expect(pieces.every((slot) => pieceKey(round.slotMap[toCanonicalStickerName(slot)]) !== pieceKey(slot))).toBe(true);
+  }
 });
 
-it("reads the flipped buffer then the occupant at the automatic break without grading the break letter", () => {
+it("reads the displaced buffer and the occupant at the next automatic break", () => {
   const round = createTraceRound({ mode: "full", random: seededRandom(11) });
   let session = startFullTrace(round);
   expect(session.prompt.source).toBe("UFR");
   while (session.phaseIndex === 0) session = advanceFullTrace(session, session.prompt.sticker);
 
-  expect(session.prompt).toMatchObject({ buffer: "UF", source: "UF", sticker: "FU", closesBuffer: true });
+  expect(session.prompt.source).toBe("UF");
+  expect(session.prompt.closesBuffer).toBe(false);
+  while (!session.prompt.closesBuffer) session = advanceFullTrace(session, session.prompt.sticker);
+  expect(session.prompt).toMatchObject({ buffer: "UF", sticker: "FU", closesBuffer: true });
   expect(advanceFullTrace(session, "UF")).toBe(session);
   session = advanceFullTrace(session, "FU");
-  expect(session.readIndex).toBe(1);
-  expect(session.prompt).toMatchObject({ startsAtBreak: true, source: "UR", sticker: "RB", letter: "N" });
-  expect(advanceFullTrace(session, "UR")).toBe(session);
-  expect(session.phases[1].targets[0]).toMatchObject({ isCycleBreak: true, sticker: "UR", letter: "B" });
-  expect(advanceFullTrace(session, "RB").prompt.source).toBe("RB");
+  expect(session.prompt).toMatchObject({ startsAtBreak: true, source: "UL", sticker: "FR", letter: "J" });
+  expect(advanceFullTrace(session, "UL")).toBe(session);
+  expect(session.phases[1].targets.find((target) => target.isCycleBreak))
+    .toMatchObject({ sticker: "UL", letter: "D" });
+  expect(advanceFullTrace(session, "FR").prompt.source).toBe("FR");
   expect(session.slotMap).toBe(round.slotMap);
-});
-
-it("asks for a buffer sticker even when an orientation-only phase has no memo targets", () => {
-  const round = createTraceRound({ mode: "full", random: () => 0.999 });
-  const session = startFullTrace(round);
-  expect(session.phases[0].reads).toHaveLength(1);
-  expect(session.prompt.closesBuffer).toBe(true);
-  const edges = advanceFullTrace(session, round.slotMap[session.phases[0].buffer]);
-  expect(edges.phaseIndex).toBe(1);
-  expect(edges.readIndex).toBe(0);
-  expect(edges.phases[0].targets).toEqual([]);
-  expect(edges.phases[0].orientationLetters).toEqual(round.phases[0].orientationLetters);
-  expect(edges.prompt.source).toBe(edges.phases[1].buffer);
 });
 
 it("traces every recommended cycle directly on the scramble with each automatic opening included only in memo", () => {
@@ -325,6 +312,8 @@ it("traces every recommended cycle directly on the scramble with each automatic 
         session = advanceFullTrace(session, read.sticker);
       }
       const finished = session.phases[phaseIndex];
+      const pieces = phase.pieceType === "corner" ? reidCornerOrder : reidEdgeOrder;
+      expect(finished.reads.map(({ sticker }) => pieceKey(sticker)).sort()).toEqual(pieces.map(pieceKey).sort());
       expect(closeCount).toBe(1);
       expect(reads).toBe(1 + phase.targets.filter((target) => !target.isCycleBreak).length);
       expect(finished.reads).toHaveLength(reads);
