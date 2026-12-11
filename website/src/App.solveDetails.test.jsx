@@ -1229,7 +1229,7 @@ describe("solve details view data", () => {
   it("opens Trace and Memo as drill types and keeps the selected type when returning from Recents", async () => {
     const app = new App();
     app.setState = (update) => Object.assign(app.state, update);
-    app.loadMemoDrillEntries = jest.fn(async () => [{ piece_type: "edge", case_code: "AB", memo_word: "Abbey" }]);
+    app.loadAllLibraryEntries = jest.fn(async () => [{ piece_type: "edge", case_code: "AB", memo_word: "Abbey" }]);
     app.setState({ activeView: "drill", drillMode: "memo-flow", drillDisplayMode: "next" });
     const view = render(app.desktop_layout());
     const tabs = within(view.getByRole("navigation", { name: "Drill" }));
@@ -1250,7 +1250,7 @@ describe("solve details view data", () => {
     expect(view.getByRole("button", { name: "Trace" }).getAttribute("aria-pressed")).toBe("true");
     selectType("Memo");
     expect(view.getByRole("region", { name: "Memo practice" })).toBeTruthy();
-    await waitFor(() => expect(app.loadMemoDrillEntries).toHaveBeenCalled());
+    await waitFor(() => expect(app.loadAllLibraryEntries).toHaveBeenCalled());
     selectType("Flow");
     expect(view.getByRole("button", { name: "Think Ahead" }).getAttribute("aria-pressed")).toBe("true");
     selectType("Alg Review");
@@ -2182,6 +2182,38 @@ describe("library memo search and saved filters", () => {
   };
   const save = (app) => app.saveLibraryFilter({ preventDefault: jest.fn() });
   beforeEach(() => localStorage.clear());
+
+  it("looks up a comm mid-trace and resumes keyboard answers on the same target", async () => {
+    const app = createApp();
+    app.setState({ activeView: "drill", drillMode: "trace", algLibrarySearch: "Lamp" });
+    app.loadAllLibraryEntries = jest.fn().mockResolvedValue([
+      { piece_type: "edge", case_code: "SM", memo_word: "Sam", alg: "R U" },
+    ]);
+    const view = render(app.desktop_layout());
+    fireEvent.click(view.getByRole("button", { name: "Reveal" }));
+    const revealed = view.getByRole("group", { name: "Letter pad" }).querySelector('[aria-current="true"]');
+    const letter = revealed.textContent;
+    const trigger = view.getByRole("button", { name: "Look up comms" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    view.rerender(app.desktop_layout());
+
+    const dialog = within(view.getByRole("dialog", { name: "Look up comms" }));
+    const input = dialog.getByRole("searchbox");
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: letter });
+    fireEvent.change(input, { target: { value: "Sam" } });
+    expect(await dialog.findByText("R U")).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Close look up comms" }));
+    view.rerender(app.desktop_layout());
+
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(app.state.algLibrarySearch).toBe("Lamp");
+    expect(revealed.isConnected && revealed.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.keyDown(document.activeElement, { key: letter });
+    expect(view.getByText("0/1 first try")).toBeTruthy();
+  });
 
   it("searches memo words without relaxing the selected group", () => {
     const app = createApp();

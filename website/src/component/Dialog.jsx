@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
-export default function Dialog({ title, onClose, children, className = "" }) {
+export default function Dialog({ title, onClose, children, className = "", initialFocusRef }) {
   const ref = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -9,11 +9,12 @@ export default function Dialog({ title, onClose, children, className = "" }) {
     const trigger = document.activeElement;
     const dialog = ref.current;
     dialog.showModal();
+    initialFocusRef?.current?.focus({ preventScroll: true });
     return () => {
       dialog.close();
       if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
-  }, []);
+  }, [initialFocusRef]);
   return createPortal(
     <dialog
       ref={ref}

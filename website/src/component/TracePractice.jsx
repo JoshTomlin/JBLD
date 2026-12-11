@@ -53,7 +53,8 @@ export function useLetterKeys({ letters, containerRef, onLetter, onPasteAnswer, 
     function acceptsInput(event) {
       const target = event.target;
       return !event.defaultPrevented && !document.querySelector('dialog[open], [aria-modal="true"]')
-        && (target === document || target === document.body || containerRef.current?.contains(target))
+        && (target === document || target === document.body || containerRef.current?.contains(target)
+          || target.matches?.(".comm_lookup_trigger"))
         && !target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
     }
     function submit(value) {

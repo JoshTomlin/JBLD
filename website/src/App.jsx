@@ -11,6 +11,7 @@ import "bootstrap/dist/css/bootstrap.css";
 import Timer from "./component/Timer";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
+import CommLookup from "./component/CommLookup";
 import DrillTargets from "./component/DrillTargets";
 import TracePractice from "./component/TracePractice";
 import MemoPractice from "./component/MemoPractice";
@@ -163,6 +164,7 @@ class App extends React.Component {
     this.state = {
       activeView: "solve",
       showMenu: false,
+      showCommLookup: false,
       appUpdateBusy: false,
       appUpdateMessage: "",
       showSettings: false,
@@ -1357,9 +1359,9 @@ class App extends React.Component {
     return orderedRows;
   };
 
-  loadMemoDrillEntries = async () => {
+  loadAllLibraryEntries = async () => {
     await this.waitForAlgLibrary();
-    const result = await getAlgLibraryEntries({ pieceType: "all", search: "", limit: 5000 });
+    const result = await getAlgLibraryEntries({ limit: Number.MAX_SAFE_INTEGER });
     return result.entries || [];
   };
 
@@ -1388,7 +1390,7 @@ class App extends React.Component {
     });
 
     try {
-      const entries = await this.loadMemoDrillEntries();
+      const entries = await this.loadAllLibraryEntries();
       this.setState({
         memoAuditEntries: entries,
         memoAuditLoading: false,
@@ -7187,6 +7189,7 @@ class App extends React.Component {
         {
           showMenu: false,
           showSettings: false,
+          showCommLookup: false,
           showBackupMenu: false,
           showLastSolveDetails: false,
           loadingSolveDetails: false,
@@ -7328,6 +7331,17 @@ class App extends React.Component {
   };
   desktop_layout = () => {
     const { solveResultEditor, solveResultSaving } = this.state;
+    const fullScreenDrill = this.state.activeView === "drill" && this.state.drillSessionActive;
+    const commLookupButton = (
+      <button type="button" className="icon_button comm_lookup_trigger" aria-label="Look up comms"
+        aria-haspopup="dialog" onClick={() => this.setState({ showCommLookup: true })}>
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+          stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <circle cx="10.5" cy="10.5" r="6.5" />
+          <path d="m15.5 15.5 5 5" />
+        </svg>
+      </button>
+    );
     const connectCube = () => this.connectGanCubeDirect();
     const scanAllDevices = this.state.cubeScanAvailable ? () => this.connectGanCubeDirect(true) : undefined;
     const accuracyText = this.state.averages.success || "--";
@@ -7598,9 +7612,12 @@ class App extends React.Component {
         <section className={`drill_screen view_panel ${this.state.drillSessionActive ? "drill_screen_active" : ""} ${reviewMode ? "drill_screen_review_mode" : ""}`}>
           {this.state.drillSessionActive ? (
             <React.Fragment>
-              <button type="button" className="drill_close_button" onClick={this.endDrillSession} aria-label="End drill">
-                ×
-              </button>
+              <div className="drill_top_actions">
+                {commLookupButton}
+                <button type="button" className="drill_close_button" onClick={this.endDrillSession} aria-label="End drill">
+                  ×
+                </button>
+              </div>
               <article className="drill_prompt_card drill_prompt_card_active">
                 <div className="drill_prompt_eyebrow">
                   {reviewMode ? "Alg Review" : this.getActiveDrillPromptLabel()}
@@ -7784,7 +7801,7 @@ class App extends React.Component {
                 <MemoPractice
                   key={this.state.memoDrillRevision}
                   settings={this.state.parse_settings}
-                  loadEntries={this.loadMemoDrillEntries}
+                  loadEntries={this.loadAllLibraryEntries}
                   onSaveWord={this.saveMemoDrillWord}
                   onOpenAudit={this.openMemoAudit}
                   auditOpen={this.state.memoAuditOpen}
@@ -9074,10 +9091,7 @@ class App extends React.Component {
                 <div className="header_title">{viewTitle}</div>
               </div>
               <div className="header_actions">
-                <button type="button" className="header_library_button"
-                  onClick={() => this.setState({ activeView: this.state.activeView === "alg-library" ? "solve" : "alg-library" })}>
-                  {this.state.activeView === "alg-library" ? "Solve" : "Library"}
-                </button>
+                {!fullScreenDrill && commLookupButton}
                 <button
                 type="button"
                 className="icon_button"
@@ -9283,6 +9297,9 @@ class App extends React.Component {
           </div>
         </div>
 
+        {this.state.showCommLookup && (
+          <CommLookup loadEntries={this.loadAllLibraryEntries} onClose={() => this.setState({ showCommLookup: false })} />
+        )}
         {this.state.showMenu ? (
           <Dialog title="Menu" className="navigation_drawer" onClose={() => this.setState({ showMenu: false })}>
             <nav className="drawer_destinations" aria-label="App sections">

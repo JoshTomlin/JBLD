@@ -325,9 +325,15 @@
   background: var(--bg);
 }
 .drill_screen_active > * { flex-shrink: 0; }
-.drill_screen_active .drill_close_button {
+.drill_top_actions {
+  display: flex;
+  gap: 4px;
+  position: fixed;
   top: env(safe-area-inset-top, 0px);
   right: max(0.5rem, env(safe-area-inset-right, 0px));
+  z-index: 2;
+}
+.drill_screen_active .drill_close_button {
   width: 44px;
   height: 44px;
   background: var(--bg);
