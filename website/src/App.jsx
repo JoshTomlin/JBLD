@@ -12,6 +12,7 @@ import Timer from "./component/Timer";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import CommLookup from "./component/CommLookup";
+import SolveReplayAction from "./component/SolveReplay";
 import DrillTargets from "./component/DrillTargets";
 import TracePractice from "./component/TracePractice";
 import MemoPractice from "./component/MemoPractice";
@@ -9588,18 +9589,9 @@ class App extends React.Component {
                         <button type="button" className="text_action" aria-haspopup="dialog"
                           disabled={!selectedSolveDetailsData.scramble}
                           onClick={() => this.setState({ showSolveScramble: true, solveScrambleCopied: false })}>Scramble</button>
-                      {selectedSolveDetailsData.link ? (
-                        <a
-                          className="cubedb_link_box"
-                          href={selectedSolveDetailsData.link}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          CubeDB
-                        </a>
-                      ) : (
-                        <div className="cubedb_link_box cubedb_link_box_disabled">CubeDB</div>
-                      )}
+                        <SolveReplayAction key={this.state.selectedSolveDetails.id || this.state.selectedSolveDetails.date}
+                          solve={this.state.selectedSolveDetails} rows={selectedSolveDetailsData.reconstructionRows}
+                          orientation={this.state.selectedSolveDetails.cube_orientation || this.state.parse_settings.CUBE_OREINTATION} />
                       </div>
                       <div className="solve_details_date">{selectedSolveDetailsData.date}</div>
                     </div>

@@ -1,0 +1,59 @@
+.replay_cube {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  container-type: size;
+  perspective: 780px;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.replay_cube:active { cursor: grabbing; }
+.replay_cube:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 8px; }
+.replay_cube_model {
+  --replay-side: clamp(60px, min(42vw, 20vh), 184px);
+  --replay-unit: calc(var(--replay-side) / 3);
+  --replay-depth: calc(var(--replay-unit) / 2 - .25px);
+  position: relative;
+  width: var(--replay-side);
+  height: var(--replay-side);
+  pointer-events: none;
+}
+@supports (width: 1cqh) {
+  .replay_cube_model { --replay-side: min(55cqw, 58cqh, 220px); }
+}
+.replay_cube_model, .replay_cube_pivot, .replay_cubie { transform-style: preserve-3d; }
+.replay_cube_pivot, .replay_cubie, .replay_cubie_side { position: absolute; inset: 0; }
+.replay_cubie {
+  width: var(--replay-unit);
+  height: var(--replay-unit);
+  margin: auto;
+}
+.replay_cubie_side {
+  display: grid;
+  background: #273032;
+  border-radius: 8%;
+  backface-visibility: hidden;
+}
+.replay_cubie_F { transform: translateZ(var(--replay-depth)); }
+.replay_cubie_R { transform: rotateY(90deg) translateZ(var(--replay-depth)); }
+.replay_cubie_L { transform: rotateY(-90deg) translateZ(var(--replay-depth)); }
+.replay_cubie_B { transform: rotateY(180deg) translateZ(var(--replay-depth)); }
+.replay_cubie_U { transform: rotateX(90deg) translateZ(var(--replay-depth)); }
+.replay_cubie_D { transform: rotateX(-90deg) translateZ(var(--replay-depth)); }
+.replay_cubie_side span {
+  margin: max(.6px, calc(var(--replay-unit) * .012));
+  border-radius: 13%;
+  background: linear-gradient(136deg, #ffffff20, transparent 55%, #17333118), var(--plastic);
+  box-shadow: inset .6px .8px 1px #fff6, inset -.5px -.8px 1px #23373844;
+}
+.replay_cubie_U span { filter: brightness(1.04); }
+.replay_cubie_R span, .replay_cubie_B span { filter: brightness(.92); }
+.replay_cubie_side [data-color="white"]  { --plastic: #f4f6f3; }
+.replay_cubie_side [data-color="yellow"] { --plastic: #ffe143; }
+.replay_cubie_side [data-color="green"]  { --plastic: #18c47c; }
+.replay_cubie_side [data-color="blue"]   { --plastic: #348ff1; }
+.replay_cubie_side [data-color="orange"] { --plastic: #ff8c40; }
+.replay_cubie_side [data-color="red"]    { --plastic: #f34a59; }

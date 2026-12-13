@@ -2654,31 +2654,6 @@ textarea {
   white-space: nowrap;
 }
 
-.cubedb_link_box {
-  min-height: 0;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-soft);
-  display: inline;
-  padding: 0;
-  font-size: 0.82rem;
-  font-weight: 700;
-  line-height: 1.35;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.cubedb_link_box:hover,
-.cubedb_link_box:focus-visible {
-  color: white;
-}
-
-.cubedb_link_box_disabled {
-  color: var(--text-faint);
-  text-decoration: none;
-}
-
 .solve_details_metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3654,10 +3629,6 @@ textarea {
   .reconstruction_row {
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: baseline;
-  }
-
-  .cubedb_link_box {
-    justify-self: end;
   }
 
   .reconstruction_row strong {
