@@ -9565,9 +9565,9 @@ class App extends React.Component {
                           aria-haspopup="dialog" disabled={!selectedSolveDetailsData.scramble}
                           onClick={() => this.setState({ showSolveScramble: true, solveScrambleCopied: false })}>
                           <svg width="21" height="21" viewBox="0 0 21 21" fill="currentColor" aria-hidden="true">
-                            {[0, 1, 0, 1, 1, 0, 0, 0, 1].map((bright, index) => (
+                            {[0.4, 1, 0.7, 0.7, 1, 0.4, 0.7, 0.4, 1].map((opacity, index) => (
                               <rect key={index} x={(index % 3) * 7.5} y={Math.floor(index / 3) * 7.5}
-                                width="6" height="6" rx="1.1" opacity={bright ? 1 : 0.4} />
+                                width="6" height="6" rx="1.1" opacity={opacity} />
                             ))}
                           </svg>
                         </button>
