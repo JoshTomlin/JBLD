@@ -13,6 +13,7 @@ import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import CommLookup from "./component/CommLookup";
 import SolveReplayAction from "./component/SolveReplay";
+import { matchWideMoves } from "./utils/wideMoveMatching";
 import DrillTargets from "./component/DrillTargets";
 import TracePractice from "./component/TracePractice";
 import MemoPractice from "./component/MemoPractice";
@@ -313,7 +314,6 @@ class App extends React.Component {
       solveDetailsDnfCategory: "",
       solveDetailsDnfStage: "",
       solveDetailsLibraryByCase: {},
-      solveDetailsCommStatusByKey: {},
       selectedSolveCommCard: null,
       solveCommEditorDraft: null,
       solveCommEditorSaving: false,
@@ -1941,7 +1941,6 @@ class App extends React.Component {
       solveCommEditorDraft: null,
       solveCommEditorSaving: false,
       solveDetailsLibraryByCase: {},
-      solveDetailsCommStatusByKey: {},
       solveRecommendationLoading: Boolean(solve && solve.scramble),
       solveRecommendation: null,
       solveRecommendationError: null,
@@ -3089,6 +3088,7 @@ class App extends React.Component {
   };
 
   formatReconstructionAlg = (comm) => {
+    if (comm?.wideMatch) return comm.wideMatch.alg;
     const formattedAlg = this.compactRepeatedTurns(comm && comm.alg, {
       convertSlices:
         comm &&
@@ -3660,31 +3660,33 @@ class App extends React.Component {
   markAlgLibraryEntriesSeen = (entries = [], seenAt = Date.now()) =>
     this.markAlgLibraryCasesSeen(this.buildAlgLibraryCaseRefsFromEntries(entries), seenAt);
 
-  getSolveDetailsCommRowKey = (comm) =>
-    [
-      comm && comm.comm_index,
-      comm && comm.phase,
-      comm && comm.move_start_index,
-      comm && comm.move_end_index,
-      comm && comm.parse_text,
-    ]
-      .filter((value) => value !== null && value !== undefined && value !== "")
-      .join(":");
+  getSolveDetailsLibraryEntry = (comm) => {
+    const lookup = this.getSolveDetailsCommLookup(comm);
+    return lookup && this.state.solveDetailsLibraryByCase[
+      this.buildSolveDetailsCaseKey(lookup.pieceType, lookup.caseCode)
+    ];
+  };
+
+  getSolveDetailsCommStatus = (comm) => {
+    const entry = this.getSolveDetailsLibraryEntry(comm);
+    if (!entry) return this.state.loadingSolveDetailsCommLibrary ? null : "missing";
+    if (comm.wideMatch) return comm.wideMatch.preferred ? "match" : "mismatch";
+    const used = this.normalizeAlgComparisonText(comm.alg || "", entry.piece_type);
+    const preferred = this.normalizeAlgComparisonText(entry.alg || "", entry.piece_type);
+    return used && used === preferred ? "match" : "mismatch";
+  };
 
   buildSolveDetailsCaseKey = (pieceType, caseCode) =>
     `${pieceType}:${normalizeAlgLibraryCaseCode(pieceType, caseCode)}`;
 
   loadSolveDetailsCommLibrary = async (solve) => {
     const commStats = Array.isArray(solve && solve.comm_stats) ? solve.comm_stats : [];
-    const lookups = commStats
-      .map((comm) => ({ comm, lookup: this.getSolveDetailsCommLookup(comm) }))
-      .filter(({ lookup }) => lookup);
+    const lookups = commStats.map(this.getSolveDetailsCommLookup).filter(Boolean);
 
     if (!lookups.length) {
       this.setState({
         loadingSolveDetailsCommLibrary: false,
         solveDetailsLibraryByCase: {},
-        solveDetailsCommStatusByKey: {},
         selectedSolveCommCard: null,
       });
       return;
@@ -3692,7 +3694,7 @@ class App extends React.Component {
 
     const caseRefs = [];
     const seen = new Set();
-    lookups.forEach(({ lookup }) => {
+    lookups.forEach((lookup) => {
       const key = this.buildSolveDetailsCaseKey(lookup.pieceType, lookup.caseCode);
       if (!seen.has(key)) {
         seen.add(key);
@@ -3713,33 +3715,15 @@ class App extends React.Component {
         libraryByCase[this.buildSolveDetailsCaseKey(entry.piece_type, entry.case_code)] = entry;
       });
 
-      const statusByRow = {};
-      lookups.forEach(({ comm, lookup }) => {
-        const rowKey = this.getSolveDetailsCommRowKey(comm);
-        const entry = libraryByCase[this.buildSolveDetailsCaseKey(lookup.pieceType, lookup.caseCode)] || null;
-        const usedAlg = this.normalizeAlgComparisonText(comm.alg || "", lookup.pieceType) || "";
-        const preferredAlg = entry
-          ? this.normalizeAlgComparisonText(entry.alg || "", entry.piece_type) || ""
-          : "";
-
-        statusByRow[rowKey] = !entry
-          ? "missing"
-          : usedAlg && preferredAlg && usedAlg === preferredAlg
-            ? "match"
-            : "mismatch";
-      });
-
       this.setState({
         loadingSolveDetailsCommLibrary: false,
         solveDetailsLibraryByCase: libraryByCase,
-        solveDetailsCommStatusByKey: statusByRow,
       });
     } catch (error) {
       console.warn("Failed to load solve-details comm library entries", error);
       this.setState({
         loadingSolveDetailsCommLibrary: false,
         solveDetailsLibraryByCase: {},
-        solveDetailsCommStatusByKey: {},
       });
     }
   };
@@ -3825,11 +3809,6 @@ class App extends React.Component {
     try {
       const savedEntry = await updateAlgLibraryEntry(entry.id, draft);
       await this.refreshAlgLibrarySummary();
-      const rowKey = this.getSolveDetailsCommRowKey(selectedSolveCommCard);
-      const usedAlg = this.normalizeAlgComparisonText(selectedSolveCommCard.alg || "", lookup.pieceType) || "";
-      const preferredAlg = this.normalizeAlgComparisonText(savedEntry.alg || "", savedEntry.piece_type) || "";
-      const nextStatus = usedAlg && preferredAlg && usedAlg === preferredAlg ? "match" : "mismatch";
-
       this.solveCommEditorDraftBuffer = null;
       this.setState((currentState) => {
         const mergedState = this.mergeSavedAlgLibraryEntryState(currentState, savedEntry);
@@ -3840,10 +3819,6 @@ class App extends React.Component {
           solveDetailsLibraryByCase: {
             ...mergedState.solveDetailsLibraryByCase,
             [caseKey]: savedEntry,
-          },
-          solveDetailsCommStatusByKey: {
-            ...currentState.solveDetailsCommStatusByKey,
-            [rowKey]: nextStatus,
           },
         };
       });
@@ -3858,14 +3833,7 @@ class App extends React.Component {
       return "?";
     }
 
-    const lookup = this.getSolveDetailsCommLookup(comm);
-    if (!lookup) {
-      return "?";
-    }
-
-    const entry = this.state.solveDetailsLibraryByCase[
-      this.buildSolveDetailsCaseKey(lookup.pieceType, lookup.caseCode)
-    ] || null;
+    const entry = this.getSolveDetailsLibraryEntry(comm);
     const memoWord = entry && typeof entry.memo_word === "string" ? entry.memo_word.trim() : "";
 
     return memoWord || "?";
@@ -3900,7 +3868,6 @@ class App extends React.Component {
       solveCommEditorDraft: null,
       solveCommEditorSaving: false,
       solveDetailsLibraryByCase: {},
-      solveDetailsCommStatusByKey: {},
       solveDetailsDnfCategory: "",
       solveDetailsDnfStage: "",
     });
@@ -5778,7 +5745,16 @@ class App extends React.Component {
       return null;
     }
 
-    const commStats = Array.isArray(solve.comm_stats) ? solve.comm_stats : [];
+    const recordedRows = Array.isArray(solve.comm_stats) ? solve.comm_stats : [];
+    const commStats = matchWideMoves(
+      solve,
+      recordedRows.map((comm, sourceIndex) => ({ ...comm, sourceIndex })),
+      solve.cube_orientation || this.state.parse_settings.CUBE_OREINTATION,
+      (comm) => {
+        const entry = this.getSolveDetailsLibraryEntry(comm);
+        return entry ? [entry.alg, ...this.getEntryAlternateAlgs(entry)] : [];
+      }
+    );
     const edgeComms = commStats.filter((comm) => comm.phase === "edge");
     const cornerComms = commStats.filter((comm) => comm.phase === "corner");
     const parityComms = commStats.filter((comm) => comm.phase === "parity");
@@ -5819,6 +5795,7 @@ class App extends React.Component {
     const reconstructionRows = this.assignReconstructionDisplayPhases(timedRows).map((comm) => ({
       ...comm,
       displayAlg: this.formatReconstructionAlg(comm),
+      libraryStatus: this.getSolveDetailsCommStatus(comm),
     }));
     const solveMoveCount = this.getSolveMoveCountForTps(solve);
     const execSeconds = parseFloat(solve.exe_time);
@@ -7201,7 +7178,6 @@ class App extends React.Component {
           selectedSolveDetails: null,
           selectedSolveCommCard: null,
           solveDetailsLibraryByCase: {},
-          solveDetailsCommStatusByKey: {},
           activeView: "solve",
           practiceSolves: [],
           practiceScrambleType: "edges",
@@ -7502,18 +7478,12 @@ class App extends React.Component {
       this.state.selectedSolveDetails,
       selectedSolveDetailsPool
     );
-    const selectedSolveCommLookup = this.state.selectedSolveCommCard
-      ? this.getSolveDetailsCommLookup(this.state.selectedSolveCommCard)
-      : null;
-    const selectedSolveCommEntry = selectedSolveCommLookup
-      ? this.state.solveDetailsLibraryByCase[
-          this.buildSolveDetailsCaseKey(selectedSolveCommLookup.pieceType, selectedSolveCommLookup.caseCode)
-        ] || null
-      : null;
-    const selectedSolveCommStatus = this.state.selectedSolveCommCard
-      ? this.state.solveDetailsCommStatusByKey[this.getSolveDetailsCommRowKey(this.state.selectedSolveCommCard)] || null
-      : null;
-    const selectedSolveCommCardData = this.state.selectedSolveCommCard && selectedSolveCommLookup
+    const selectedComm = this.state.selectedSolveCommCard && selectedSolveDetailsData?.reconstructionRows.find(
+      (row) => row.sourceIndex === this.state.selectedSolveCommCard.sourceIndex
+    );
+    const selectedSolveCommLookup = this.getSolveDetailsCommLookup(selectedComm);
+    const selectedSolveCommEntry = this.getSolveDetailsLibraryEntry(selectedComm);
+    const selectedSolveCommCardData = selectedComm && selectedSolveCommLookup
       ? {
           label: selectedSolveCommLookup.label,
           pieceType: selectedSolveCommLookup.pieceType,
@@ -7522,19 +7492,15 @@ class App extends React.Component {
           description: selectedSolveCommEntry
             ? selectedSolveCommEntry.description || "No description saved yet"
             : "No library entry saved for this comm.",
-          preferredAlg: selectedSolveCommEntry
-            ? this.formatAlgLibraryAlg(
-                selectedSolveCommEntry.alg || "",
-                selectedSolveCommEntry.piece_type
-              ) || "--"
-            : "--",
-          usedAlg:
-            this.formatAlgLibraryAlg(
-              this.state.selectedSolveCommCard.alg || "",
-              selectedSolveCommLookup.pieceType
-            ) || "--",
-          status: selectedSolveCommStatus,
-          timing: this.formatCommTimingPair(this.state.selectedSolveCommCard) || "--",
+          preferredAlg: selectedComm.wideMatch?.preferred
+            ? selectedComm.displayAlg
+            : selectedSolveCommEntry
+              ? this.formatAlgLibraryAlg(selectedSolveCommEntry.alg || "", selectedSolveCommEntry.piece_type) || "--"
+              : "--",
+          usedAlg: selectedComm.wideMatch?.alg ||
+            this.formatAlgLibraryAlg(selectedComm.alg || "", selectedSolveCommLookup.pieceType) || "--",
+          status: selectedComm.libraryStatus,
+          timing: this.formatCommTimingPair(selectedComm) || "--",
         }
       : null;
     const selectedSolveMemoData = selectedSolveDetailsData
@@ -9594,6 +9560,7 @@ class App extends React.Component {
                           onClick={() => this.setState({ showSolveScramble: true, solveScrambleCopied: false })}>Scramble</button>
                         <SolveReplayAction key={this.state.selectedSolveDetails.id || this.state.selectedSolveDetails.date}
                           solve={this.state.selectedSolveDetails} rows={selectedSolveDetailsData.reconstructionRows}
+                          loading={this.state.loadingSolveDetailsCommLibrary}
                           orientation={this.state.selectedSolveDetails.cube_orientation || this.state.parse_settings.CUBE_OREINTATION} />
                       </div>
                       <div className="solve_details_date">{selectedSolveDetailsData.date}</div>
@@ -9622,7 +9589,7 @@ class App extends React.Component {
                             const label = this.formatSolveDetailsCommLabel(comm);
                             const inspectable = Boolean(this.getSolveDetailsCommLookup(comm));
                             const Row = inspectable ? "button" : "div";
-                            const mismatch = this.state.solveDetailsCommStatusByKey[this.getSolveDetailsCommRowKey(comm)] === "mismatch";
+                            const mismatch = comm.libraryStatus === "mismatch";
                             return (
                               <Row key={`${phase}-${comm.comm_index || index}`} className="reconstruction_row"
                                 {...(inspectable ? { type: "button", onClick: () => this.openSolveDetailsCommCard(comm), "aria-haspopup": "dialog" } : {})}>

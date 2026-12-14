@@ -39,6 +39,8 @@ JBLD turns the recorded moves into a structured reconstruction so those question
 5. It classifies each accepted window as a normal cycle, parity, flip, twist, or another supported special case.
 6. The resulting commutator and move records feed the reconstruction, statistics, library, and review views.
 
+Solve details and Replay use the same wide turns. For each recognised case, JBLD compares the full recording with the face turns predicted by your saved algorithm and alternates. For example, the GAN can report the same turns for `r' R` and `M`. When both interpretations fit, JBLD uses your preferred algorithm. A unique matching wide alternate can also be shown. If the recording is incomplete, contains extra turns, or leaves multiple alternates tied, the original reconstruction stays visible. This works on older solves with recorded moves and leaves the saved moves and timestamps unchanged.
+
 The recommended solve is calculated separately from the executed solution. It traces the scramble from the configured buffers, chooses cycle breaks, identifies orientation-only pieces, and lets the user replace a proposed cycle break with the target they actually used.
 
 ## Current architecture

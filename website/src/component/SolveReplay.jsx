@@ -142,12 +142,12 @@ export function SolveReplay({ timeline, onClose }) {
   );
 }
 
-export default function SolveReplayAction({ solve, rows, orientation }) {
+export default function SolveReplayAction({ solve, rows, orientation, loading }) {
   const replay = useMemo(() => buildSolveReplay(solve, { rows, orientation }), [solve, rows, orientation]);
   const [openReplay, setOpenReplay] = useState(null);
   return (
     <>
-      <button type="button" className="text_action" aria-haspopup="dialog" disabled={!replay}
+      <button type="button" className="text_action" aria-haspopup="dialog" disabled={loading || !replay}
         title={replay ? undefined : "No replay available for this solve"} onClick={() => setOpenReplay(replay)}>Replay</button>
       {openReplay && <SolveReplay timeline={openReplay} onClose={() => setOpenReplay(null)} />}
     </>

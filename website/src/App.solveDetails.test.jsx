@@ -327,6 +327,39 @@ describe("solve details view data", () => {
     expect(segments.map(({ start, end }) => [start, end])).toEqual([[0, 4], [4, 6], [6, 7], [7, 8], [8, 9]]);
   });
 
+  it("uses the current library in Details and Replay, retimes split comms and keeps a DNF tail", () => {
+    const app = new App();
+    const dk = "l' U L U' M U L' U' M' l";
+    const os = "U' r' R U R' E' R U' R' E r U";
+    const raw = "R' F L F' L' R U L' U' L R' R U' L' R B R' F B' D B' D' F' B L U D";
+    const solve = {
+      date: Date.now(), scramble: "U R", cube_orientation: "white-green", DNF: true,
+      move_timeline: raw.split(" ").map((notation, index) => ({ notation, time_offset: index / 10 })),
+      comm_stats: [
+        { phase: "edge", parse_text: "DK", alg: "R' F L F' M F L' F' L", move_start_index: 1, move_end_index: 10 },
+        { phase: "edge", parse_text: "OS", alg: "R' R U' M U R' E' R U' R' E L F", move_start_index: 11, move_end_index: 26 },
+        { phase: "unknown", parse_text: "?", alg: "D", move_start_index: 27, move_end_index: 27 },
+      ],
+    };
+    app.state.solveDetailsLibraryByCase = {
+      "edge:DK": { piece_type: "edge", alg: dk },
+      "edge:OS": { piece_type: "edge", alg: os },
+    };
+    const rows = app.getSolveDetailsViewData(solve, [solve]).reconstructionRows;
+    expect(rows.map((row) => row.displayAlg)).toEqual([dk, os, "D"]);
+    expect(rows.slice(0, 2).map((row) => row.libraryStatus)).toEqual(["match", "match"]);
+    expect(rows[0].execDuration).toBeCloseTo(1.1);
+    expect(rows[1].recogDuration).toBeCloseTo(0.1);
+    expect(rows[1].execDuration).toBeCloseTo(1.3);
+    expect(buildSolveReplay(solve, { rows }).moves.join(" ")).toBe(dk + " " + os + " D");
+
+    app.state.solveDetailsLibraryByCase["edge:OS"] = { piece_type: "edge", alg: "F R F'" };
+    const edited = app.getSolveDetailsViewData(solve, [solve]).edgeRows[1];
+    expect(edited.displayAlg).toBe("U' M U R' E' R U' R' E L F");
+    expect(edited.libraryStatus).toBe("mismatch");
+    expect(solve.comm_stats[1].move_start_index).toBe(11);
+  });
+
   it("preserves explicit wide moves instead of leaking rotations across later slice moves", () => {
     const app = new App();
 

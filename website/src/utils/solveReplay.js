@@ -1,4 +1,5 @@
 import { expandCommNotation } from "./commNotation";
+import { faceCycles } from "./wideMoveProjection";
 import { getOrientationData, normalizeForOrientation } from "./localCommParser";
 
 // Keep recorded indices intact until the comm boundaries have been resolved.
@@ -8,7 +9,7 @@ function moveText(value) {
     ? value.find((part) => typeof part === "string") || "" : value.join(" ");
 }
 
-function turns(value) {
+export function replayTurns(value) {
   const text = moveText(value)
     .replace(/2([URFDLB])w/gi, "$1w").replace(/([URFDLB])w/gi, (_, face) => face.toLowerCase())
     .replace(/([URFDLBMESxyzurfdlb]2?)-(?=\s|$)/g, "$1'");
@@ -44,7 +45,7 @@ function readReconstruction(text) {
       continue;
     }
     if (!alg) continue;
-    const moves = turns(alg);
+    const moves = replayTurns(alg);
     if (!moves) return null;
     if (!moves.length) continue;
     const onlyRotations = moves.every((move) => /^[xyz]/.test(move));
@@ -60,7 +61,6 @@ function readReconstruction(text) {
 }
 
 // Move the same physical layers after rotating the entire scrambled cube into the solver's view.
-const faceCycles = { x: "FUBD", y: "RFLB", z: "URDL" };
 const sliceFaces = { M: "L", E: "D", S: "F" };
 const rotationFaces = { x: "R", y: "U", z: "F" };
 const sliceOnFace = { L: "M", R: "M'", D: "E", U: "E'", F: "S", B: "S'" };
@@ -148,7 +148,7 @@ function recordedRanges(moves, rows, timeline) {
     const timelineSpan = spans.get(row.comm_index ?? row.index ?? index + 1);
     const explicitStart = positiveIndex(row.move_start_index);
     const explicitEnd = positiveIndex(row.move_end_index);
-    const printed = turns(row.alg || row.moves);
+    const printed = replayTurns(row.alg || row.moves);
     const length = positiveIndex(row.alg_length || row.moveCount) || printed?.length || 0;
     let start, end;
     if (explicitStart || explicitEnd || timelineSpan) {
@@ -188,7 +188,8 @@ function replayTimeline(scramble, recorded, ranges) {
   const moves = [];
   const segments = [];
   for (const { start, end, row } of ranges) {
-    const formatted = row?.displayAlg != null && moveText(row.alg).trim() ? turns(row.displayAlg) : null;
+    const formatted = row?.displayAlg != null && (row.wideMatch || moveText(row.alg).trim())
+      ? replayTurns(row.displayAlg) : null;
     const stepMoves = formatted ?? recorded.slice(start, end);
     if (!stepMoves.length) continue;
     const first = moves.length;
@@ -198,28 +199,19 @@ function replayTimeline(scramble, recorded, ranges) {
   return moves.length ? { scramble, moves, segments } : null;
 }
 
-export function buildSolveReplay(solve, { rows = solve?.comm_stats, orientation = solve?.cube_orientation } = {}) {
-  if (!solve) return null;
-  const comms = Array.isArray(rows) ? rows.filter(Boolean) : [];
+// Reconstruction and replay must use the same source, viewing frame and sensor indices.
+function readSolveSource(solve, comms, orientation) {
   const link = readCubeDb(solve.link);
   const text = typeof solve.txt_solve === "string" ? solve.txt_solve : "";
-  const textScramble = text.match(/^\s*Scramble:[ \t]*\r?\n([^\r\n]*)/im)?.[1];
-  const scramble = solve.scramble?.length ? solve.scramble : link?.get("scramble") ?? textScramble;
-  if (scramble == null) return null;
-  const setup = turns(Array.isArray(scramble) ? scramble : String(scramble).replace(/_/g, " "));
-  if (!setup) return null;
-
   const savedText = text.split(/^\s*Solve:[ \t]*$/im)[1];
   const linked = readReconstruction(link?.get("alg")?.replace(/_/g, " "));
   const saved = readReconstruction(savedText);
   const reconstruction = linked || saved;
-  const linkedLabels = linked?.rows.filter((row) => row.label) || [];
-  const annotatedRows = linkedLabels.length ? linkedLabels : saved?.rows.filter((row) => row.label) || [];
   const recordedOrientation = solve.cube_orientation || (!reconstruction && orientation) || "white-green";
   let prefix = reconstruction?.setup.length ? reconstruction.setup
-    : turns(getOrientationData(recordedOrientation).rotationPrefix);
+    : replayTurns(getOrientationData(recordedOrientation).rotationPrefix);
   const events = Array.isArray(solve.move_timeline) ? solve.move_timeline : [];
-  const raw = turns(solve.solve);
+  const raw = replayTurns(solve.solve);
   const timeline = [];
   events.forEach((event, index) => {
     const position = positiveIndex(event?.index ?? event?.move_index) ?? (index + 1);
@@ -227,42 +219,68 @@ export function buildSolveReplay(solve, { rows = solve?.comm_stats, orientation 
   });
   const physical = timeline.length && Array.from(timeline).every((event) => event?.notation);
   const fromTimeline = (physical || (timeline.length && Array.from(timeline).every((event) => event?.move)))
-    ? turns(timeline.map((event) => event.notation || event.move)) : null;
+    ? replayTurns(timeline.map((event) => event.notation || event.move)) : null;
   const captured = physical && fromTimeline?.length >= (raw?.length || 0) ? fromTimeline : raw;
-  let moves, ranges;
-  // Old text-parser timelines store already-oriented reconstructed 'move' tokens; cube events store 'notation'.
-  if (captured?.length || fromTimeline?.length) {
-    const reconstructedTimeline = !physical && fromTimeline?.length &&
-      (!captured?.length || captured.join(" ") === fromTimeline.join(" "));
-    moves = reconstructedTimeline ? fromTimeline : orientTurns(captured, prefix);
-    // Some imports store comms in the sensor's frame. Keep the scramble and
-    // any unparsed turns in that frame when it alone matches the reconstruction.
-    if (!reconstructedTimeline && prefix.length && comms.length) {
-      const printed = comms.flatMap((row) => turns(row.alg) || []);
-      if (matchesAt(captured, 0, printed) && !matchesAt(moves, 0, printed)) {
-        prefix = [];
-        moves = captured;
-      }
+  const source = { link, text, linked, saved, reconstruction, raw, events, timeline };
+  if (!captured?.length && !fromTimeline?.length) return { ...source, prefix };
+
+  // Text-parser 'move' tokens are already oriented. Cube events use 'notation'.
+  const reconstructedTimeline = !physical && fromTimeline?.length &&
+    (!captured?.length || captured.join(" ") === fromTimeline.join(" "));
+  let moves = reconstructedTimeline ? fromTimeline : orientTurns(captured, prefix);
+  // Some imports store comms in the sensor's frame. Keep the scramble and
+  // any unparsed turns in that frame when it alone matches the reconstruction.
+  if (!reconstructedTimeline && prefix.length && comms.length) {
+    const printed = comms.flatMap((row) => replayTurns(row.alg) || []);
+    if (matchesAt(captured, 0, printed) && !matchesAt(moves, 0, printed)) {
+      prefix = [];
+      moves = captured;
     }
+  }
+  return { ...source, prefix, moves, reconstructedTimeline };
+}
+
+export function recordedCommTurns(solve, rows, orientation) {
+  const { moves, timeline, reconstructedTimeline } = readSolveSource(solve, rows, orientation);
+  if (!moves || reconstructedTimeline) return null;
+  return { moves, ranges: recordedRanges(moves, rows, timeline) };
+}
+
+export function buildSolveReplay(solve, { rows = solve?.comm_stats, orientation = solve?.cube_orientation } = {}) {
+  if (!solve) return null;
+  const comms = Array.isArray(rows) ? rows.filter(Boolean) : [];
+  const source = readSolveSource(solve, comms, orientation);
+  const { link, text, linked, saved, reconstruction, raw, events, timeline, prefix } = source;
+  const textScramble = text.match(/^\s*Scramble:[ \t]*\r?\n([^\r\n]*)/im)?.[1];
+  const scramble = solve.scramble?.length ? solve.scramble : link?.get("scramble") ?? textScramble;
+  if (scramble == null) return null;
+  const setup = replayTurns(Array.isArray(scramble) ? scramble : String(scramble).replace(/_/g, " "));
+  if (!setup) return null;
+
+  const linkedLabels = linked?.rows.filter((row) => row.label) || [];
+  const annotatedRows = linkedLabels.length ? linkedLabels : saved?.rows.filter((row) => row.label) || [];
+  let moves = source.moves;
+  let ranges;
+  if (moves) {
     ranges = comms.length ? recordedRanges(moves, comms, timeline) : recordedRanges(moves, annotatedRows, []);
   } else {
     if ((!raw || events.some((event) => event?.notation || event?.move)) && !reconstruction) return null;
-    const source = reconstruction?.rows || comms.map((row) => ({ ...row, moves: turns(row.alg) }));
-    if (!source.length || source.some((row) => !row.moves?.length)) return null;
-    moves = source.flatMap((row) => row.moves);
+    const sourceRows = reconstruction?.rows || comms.map((row) => ({ ...row, moves: replayTurns(row.alg) }));
+    if (!sourceRows.length || sourceRows.some((row) => !row.moves?.length)) return null;
+    moves = sourceRows.flatMap((row) => row.moves);
     let start = 0;
-    ranges = source.map((row, index) => {
+    ranges = sourceRows.map((row, index) => {
       const end = start + row.moves.length;
-      const savedRow = comms.length === source.length ? comms[index] : null;
+      const savedRow = comms.length === sourceRows.length ? comms[index] : null;
       const entry = { start, end, row: { ...row, ...savedRow } };
       start = end;
       return entry;
     });
-    if (reconstruction && comms.length && comms.length !== source.length) {
+    if (reconstruction && comms.length && comms.length !== sourceRows.length) {
       ranges = recordedRanges(moves, comms, timeline);
     } else if (!comms.length && linked && !linkedLabels.length && annotatedRows.length) {
       ranges = recordedRanges(moves, annotatedRows, []);
-    } else if (ranges.length === 1 && !comms.length && !source[0].label) {
+    } else if (ranges.length === 1 && !comms.length && !sourceRows[0].label) {
       ranges[0].row.label = "Moves";
     }
   }
