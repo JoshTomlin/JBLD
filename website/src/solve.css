@@ -30,26 +30,10 @@
   font-size: clamp(17px, 1.6vw, 20px);
   line-height: 1.55;
 }
-.scramble_block .connection_notice {
-  position: static;
-  margin-top: 8px;
-}
 .timer_surface { position: relative; }
 .timer_gesture_area { position: absolute; inset: 0; touch-action: manipulation; }
 .timer_gesture_area:focus-visible { outline-offset: -2px; border-radius: 7px; }
 .timer_status_wrap, .timer_on_screen, .timer_footer { pointer-events: none; }
-.timer_connect {
-  position: relative;
-  pointer-events: auto;
-  min-height: 32px;
-  padding: 2px 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--accent);
-  font-size: 13px;
-}
-.timer_connect:hover { background: var(--bg-soft); }
 .timer_on_screen { font-weight: 400; letter-spacing: -.055em; }
 .split_metric_divider { display: none; }
 .last_solve_block {

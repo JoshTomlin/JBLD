@@ -46,13 +46,18 @@ body {
 }
 
 .app_header {
-  grid-template-columns: 96px minmax(0, 1fr) 96px;
+  grid-template-columns: minmax(44px, 1fr) minmax(0, max-content) minmax(140px, 1fr);
+  column-gap: 4px;
   min-height: calc(56px + env(safe-area-inset-top, 0px));
   border-bottom: 1px solid var(--line);
   padding: env(safe-area-inset-top, 0px) clamp(12px, 3vw, 28px) 0;
 }
 
+.header_title_group { min-width: 0; }
 .header_title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 16px;
   letter-spacing: 0;
   text-transform: none;
@@ -64,6 +69,7 @@ body {
   color: var(--text-dim);
   width: 44px;
   height: 44px;
+  padding: 0;
   border-radius: 8px;
 }
 
@@ -678,7 +684,7 @@ html.digital .timer_on_screen {
 }
 
 .solve_modal_title {
-  font-size: 30px;
+  font-size: clamp(23px, 7.5vw, 30px);
 }
 
 .solve_details_metrics {
@@ -1365,9 +1371,26 @@ html.digital .timer_on_screen {
 
 /* Shared controls and dialog surfaces. */
 
-.comm_lookup_trigger {
+.drill_top_actions .comm_lookup_trigger,
+.cube_action.cube_connected,
+.header_utilities .icon_button {
   color: var(--accent);
 }
+.icon_button:disabled {
+  background: transparent;
+  opacity: .45;
+}
+.icon_button.cube_action[aria-busy="true"] {
+  color: var(--accent);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cube_action[aria-busy="true"] .cube_bluetooth {
+    animation: cube_connecting .7s ease-in-out infinite alternate;
+  }
+  @keyframes cube_connecting { to { opacity: .25; } }
+}
+.header_actions .icon_gear_svg { width: 21px; height: 21px; }
 
 .solve_details_toolbar {
   position: sticky;
@@ -1385,7 +1408,8 @@ html.digital .timer_on_screen {
 
 .header_utilities {
   display: flex;
-  gap: 12px;
+  gap: 2px;
+  margin-inline-end: -9px;
   justify-content: flex-end;
   align-items: center;
 }

@@ -210,8 +210,6 @@ class Timer extends React.Component {
   };
 
   render() {
-    const canConnect = this.props.onConnect && this.props.solve_status === "Connect Cube" &&
-      !this.state.running && !this.state.ready_state;
     return (
       <div className="timer_surface">
         <div
@@ -230,22 +228,15 @@ class Timer extends React.Component {
           onContextMenu={(event) => event.preventDefault()}
         />
         <div className={`timer_status_wrap ${this.state.ready_state}`}>
-          {canConnect ? (
-            <>
-              <button type="button" className="timer_connect" onClick={this.props.onConnect}>Connect cube</button>
-              {this.props.onScanAllDevices && (
-                <button type="button" className="timer_connect" onClick={this.props.onScanAllDevices}>Scan all devices</button>
-              )}
-            </>
-          ) : <div className="solve_status">
+          <div className="solve_status">
             {this.state.running
               ? "Tap to stop"
               : this.state.ready_state === "text-success"
               ? "Release to start"
               : this.state.ready_state === "text-info"
               ? "Hold..."
-              : this.props.solve_status}
-          </div>}
+              : this.props.solve_status === "Connect Cube" ? null : this.props.solve_status}
+          </div>
         </div>
         <div className="timer_on_screen">
           {this.formatDisplayTime()}

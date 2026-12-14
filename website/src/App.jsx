@@ -12,6 +12,7 @@ import Timer from "./component/Timer";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import CommLookup from "./component/CommLookup";
+import CubeAction from "./component/CubeAction";
 import SolveReplayAction from "./component/SolveReplay";
 import { matchWideMoves } from "./utils/wideMoveMatching";
 import DrillTargets from "./component/DrillTargets";
@@ -305,6 +306,7 @@ class App extends React.Component {
         typeof window !== "undefined" &&
         (window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true),
       generated_setting: "",
+      timerActive: false,
       timeStart: null,
       timeFinish: null,
       parsed_solve: null,
@@ -6345,6 +6347,10 @@ class App extends React.Component {
     }
   }
   componentDidUpdate = (prevProps, prevState) => {
+    if (this.state.timerActive && (!this.isLiveTimerView() || prevState.activeView !== this.state.activeView)) {
+      this.setState({ timerActive: false });
+    }
+
     if (this.state.activeView === "drill" && this.state.drillTab === "setup" && !this.state.drillSessionActive &&
         isAlgorithmDrill(this.state.drillMode) &&
         (prevState.activeView !== "drill" || prevState.drillTab !== "setup" || prevState.drillSessionActive ||
@@ -6862,6 +6868,7 @@ class App extends React.Component {
   };
   handle_onStart_timer = (timer_start) => {
     this.setState({
+      timerActive: true,
       timeStart: timer_start,
       moves_to_show: "",
       parse_settings: { ...this.state.parse_settings, DATE_SOLVE: formatSydneyDateTime(timer_start, { includeYear: true }) },
@@ -6879,9 +6886,12 @@ class App extends React.Component {
     return result;
   };
   handle_onStop_timer = (timer_finish) => {
+    const timeStart = this.state.timeStart;
+    // Keep the header action locked until the final cube moves have arrived.
     new Promise((resolve) => setTimeout(resolve, 400))
-      .then((data) => {
-        const timeStart = this.state.timeStart;
+      .then(() => {
+        if (timeStart !== this.state.timeStart) return;
+        this.setState({ timerActive: false });
         const hasValidStart = Number.isFinite(timeStart);
 
         if (this.state.gan === true) {
@@ -7313,7 +7323,7 @@ class App extends React.Component {
     const { solveResultEditor, solveResultSaving } = this.state;
     const fullScreenDrill = this.state.activeView === "drill" && this.state.drillSessionActive;
     const commLookupButton = (
-      <button type="button" className="icon_button comm_lookup_trigger" aria-label="Look up comms"
+      <button type="button" className="icon_button comm_lookup_trigger" aria-label="Look up comms" title="Look up comms"
         aria-haspopup="dialog" onClick={() => this.setState({ showCommLookup: true })}>
         <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -7322,6 +7332,7 @@ class App extends React.Component {
         </svg>
       </button>
     );
+    const cubeConnected = Boolean(this.state.cube || this.state.gan);
     const connectCube = () => this.connectGanCubeDirect();
     const scanAllDevices = this.state.cubeScanAvailable ? () => this.connectGanCubeDirect(true) : undefined;
     const accuracyText = this.state.averages.success || "--";
@@ -8955,8 +8966,6 @@ class App extends React.Component {
               <Timer
                 scramble={this.getActiveScramble()}
                 solve_status={this.state.solve_status}
-                onConnect={connectCube}
-                onScanAllDevices={scanAllDevices}
                 displayTimeMs={timerDisplayMs}
                 onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
                 onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
@@ -8998,8 +9007,6 @@ class App extends React.Component {
             <Timer
               scramble={this.getActiveScramble()}
               solve_status={this.state.solve_status}
-              onConnect={connectCube}
-              onScanAllDevices={scanAllDevices}
               displayTimeMs={timerDisplayMs}
               onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
               onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
@@ -9062,10 +9069,15 @@ class App extends React.Component {
               </div>
               <div className="header_actions">
                 {!fullScreenDrill && commLookupButton}
+                {!fullScreenDrill && (
+                  <CubeAction connected={cubeConnected} connecting={this.state.cubeConnecting}
+                    timerActive={this.state.timerActive} onConnect={connectCube}
+                    onReset={() => this.handle_reset_cube(null)} />
+                )}
                 <button
                 type="button"
                 className="icon_button"
-                aria-label="Open settings"
+                aria-label="Open settings" title="Settings"
                 aria-haspopup="dialog"
                 onClick={() => this.setState({ showSettings: true })}
               >
@@ -9084,6 +9096,16 @@ class App extends React.Component {
                 </svg>
               </button>
               </div>
+              {this.state.connectionNotice && !this.state.showSettings && (
+                <div className="connection_notice" role="status">
+                  <span>{this.state.connectionNotice}</span>
+                  {scanAllDevices && <button type="button" className="text_action" onClick={scanAllDevices}>
+                    Scan all devices
+                  </button>}
+                  <button type="button" className="icon_button connection_notice_close" aria-label="Dismiss notice"
+                    onClick={this.dismissConnectionNotice}>×</button>
+                </div>
+              )}
             </header>
 
             {this.isLiveTimerView() ? (
@@ -9108,22 +9130,6 @@ class App extends React.Component {
                   aria-label={`Copy scramble: ${this.getActiveScramble() || ""}`} title="Copy scramble">
                   {this.getActiveScramble()}
                 </button>
-                {this.state.connectionNotice ? (
-                  <div className="connection_notice connection_notice_floating" role="alert">
-                    <div className="connection_notice_text">{this.state.connectionNotice}</div>
-                    <button
-                      type="button"
-                      className="connection_notice_close"
-                      aria-label="Dismiss notice"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        this.dismissConnectionNotice();
-                      }}
-                    >
-                      x
-                    </button>
-                  </div>
-                ) : null}
               </section>
             ) : null}
 
@@ -9335,7 +9341,7 @@ class App extends React.Component {
               cur_setting={this.state.parse_settings}
               export_setting={this.handle_export_setting}
               id={this.state.parse_settings["ID"]}
-              cubeConnected={Boolean(this.state.cube || this.state.gan)}
+              cubeConnected={cubeConnected}
               cubeConnecting={this.state.cubeConnecting}
               cubeName={this.state.cube && this.state.cube.deviceName}
               connectionNotice={this.state.connectionNotice}
@@ -9555,9 +9561,16 @@ class App extends React.Component {
                     </div>
                     <div className="solve_details_header_right">
                       <div className="header_utilities">
-                        <button type="button" className="text_action" aria-haspopup="dialog"
-                          disabled={!selectedSolveDetailsData.scramble}
-                          onClick={() => this.setState({ showSolveScramble: true, solveScrambleCopied: false })}>Scramble</button>
+                        <button type="button" className="icon_button" aria-label="Scramble" title="View scramble"
+                          aria-haspopup="dialog" disabled={!selectedSolveDetailsData.scramble}
+                          onClick={() => this.setState({ showSolveScramble: true, solveScrambleCopied: false })}>
+                          <svg width="21" height="21" viewBox="0 0 21 21" fill="currentColor" aria-hidden="true">
+                            {[0, 1, 0, 1, 1, 0, 0, 0, 1].map((bright, index) => (
+                              <rect key={index} x={(index % 3) * 7.5} y={Math.floor(index / 3) * 7.5}
+                                width="6" height="6" rx="1.1" opacity={bright ? 1 : 0.4} />
+                            ))}
+                          </svg>
+                        </button>
                         <SolveReplayAction key={this.state.selectedSolveDetails.id || this.state.selectedSolveDetails.date}
                           solve={this.state.selectedSolveDetails} rows={selectedSolveDetailsData.reconstructionRows}
                           loading={this.state.loadingSolveDetailsCommLibrary}

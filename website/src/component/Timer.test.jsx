@@ -11,17 +11,12 @@ it("displays hundredths consistently across the first tenth of a second", () => 
   screen.getByText("04.10");
 });
 
-it("keeps the connection control separate from the timer gesture", () => {
-  const onStart = jest.fn();
-  const onConnect = jest.fn();
-  render(<Timer solve_status="Connect Cube" displayTimeMs={0} onStart={onStart} onConnect={onConnect} />);
-  const connect = screen.getByRole("button", { name: "Connect cube" });
-  fireEvent.mouseDown(connect, { button: 0 });
-  fireEvent.mouseUp(connect, { button: 0 });
-  fireEvent.click(connect);
-  expect(onConnect).toHaveBeenCalledTimes(1);
-  expect(onStart).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Hold to start timer" }).contains(connect)).toBe(false);
+it("keeps Bluetooth controls outside the timer and retains solve status while connected", () => {
+  const { rerender } = render(<Timer solve_status="Connect Cube" displayTimeMs={0} />);
+  expect(screen.queryByText(/connect cube/i)).toBeNull();
+  expect(screen.getAllByRole("button")).toEqual([screen.getByRole("button", { name: "Hold to start timer" })]);
+  rerender(<Timer solve_status="Scrambling" displayTimeMs={0} />);
+  screen.getByText("Scrambling");
 });
 
 it("cancels a displaced or interrupted touch hold and starts on a stationary release", () => {

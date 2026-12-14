@@ -158,6 +158,52 @@ describe("GAN cube connection", () => {
     expect(app.state.solve_status).toBe("Connect Cube");
   });
 
+  it("switches the centre header action from connect to reset without disconnecting", async () => {
+    const view = render(app.desktop_layout());
+    const actions = () => Array.from(view.container.querySelectorAll(".header_actions button"),
+      (button) => button.getAttribute("aria-label"));
+    expect(actions()).toEqual(["Look up comms", "Connect cube", "Open settings"]);
+    const ready = new Promise((resolve) => cube.sendCubeCommand.mockImplementationOnce(async () => resolve()));
+    fireEvent.click(view.getByRole("button", { name: "Connect cube" }));
+    await ready;
+    view.rerender(app.desktop_layout());
+    expect(view.getByRole("button", { name: "Connecting cube" }).disabled).toBe(true);
+    cube.events$.next(solvedFacelets);
+    cube.events$.next({ type: "MOVE", move: "R" });
+    view.rerender(app.desktop_layout());
+    expect(actions()).toEqual(["Look up comms", "Reset cube", "Open settings"]);
+    expect(app.state.cube_moves).toEqual(["R"]);
+    fireEvent.click(view.getByRole("button", { name: "Reset cube" }));
+    expect(app.state.cube_moves).toEqual([]);
+    expect(app.state.cube_moves_time).toEqual([]);
+    expect(app.state.solve_status).toBe("Ready for scrambling");
+    expect(cube.disconnect).not.toHaveBeenCalled();
+    expect(app.state.timeStart).toBeNull();
+    cube.events$.next({ type: "MOVE", move: "U" });
+    expect(app.state.cube_moves).toEqual(["U"]);
+    cube.events$.next({ type: "DISCONNECT" });
+    view.rerender(app.desktop_layout());
+    expect(actions()[1]).toBe("Connect cube");
+  });
+
+  it("keeps the header from clearing turns while timing and waiting for the final move", async () => {
+    jest.useFakeTimers();
+    app.setSmartCubeConnection({ connected: true, cube });
+    app.newMovesNotation("R");
+    app.handle_onStart_timer(Date.now());
+    const view = render(app.desktop_layout());
+    const reset = () => view.getByRole("button", { name: "Reset cube" });
+    expect(reset().disabled).toBe(true);
+    fireEvent.click(reset());
+    expect(app.state.cube_moves).toEqual(["R"]);
+    app.handle_onStop_timer(Date.now());
+    expect(reset().disabled).toBe(true);
+    jest.advanceTimersByTime(401);
+    await Promise.resolve();
+    view.rerender(app.desktop_layout());
+    expect(reset().disabled).toBe(false);
+  });
+
   it("discards an unresponsive cube's cached address and permits a fresh connection", async () => {
     jest.useFakeTimers();
     const key = app.getGanMacStorageKey(cube.device);
@@ -195,7 +241,7 @@ describe("GAN cube connection", () => {
     expect(app.state.solve_status).toBe("Ready for scrambling");
   });
 
-  it.each(["solve", "practice", "settings"])("offers an unfiltered retry from %s after the picker closes empty", async (screen) => {
+  it.each(["solve", "practice", "drill", "history", "settings"])("offers an unfiltered retry from %s after the picker closes empty", async (screen) => {
     const inSettings = screen === "settings";
     app.setState(inSettings ? { showSettings: true } : { activeView: screen });
     const view = render(app.desktop_layout());
@@ -681,6 +727,23 @@ describe("solve details view data", () => {
     expect(app.state.selectedSolveDetails).toEqual(solve);
     expect(app.state.parsed_solve_txt).toBe("parsed solve text");
     expect(app.state.loadingSolveDetails).toBe(true);
+  });
+
+  it("opens the saved scramble from the icon beside Replay", () => {
+    const app = new App();
+    app.setState = (patch) => Object.assign(app.state, patch);
+    const solve = { id: "icons", scramble: "R U", solve: "U' R'", cube_orientation: "white-green" };
+    app.setState({ selectedSolveDetails: solve, showLastSolveDetails: true });
+    const view = render(app.desktop_layout());
+    const actions = within(view.getByRole("dialog", { name: "Solve details" }));
+    const scramble = actions.getByRole("button", { name: "Scramble" });
+    expect(actions.getByRole("button", { name: "Replay" }).disabled).toBe(false);
+    fireEvent.click(scramble);
+    view.rerender(app.desktop_layout());
+    const dialog = within(view.getByRole("dialog", { name: "Scramble" }));
+    expect(dialog.getByText("R U")).toBeTruthy();
+    expect(dialog.getByRole("button", { name: "Copy scramble" })).toBeTruthy();
+    expect(app.state.selectedSolveDetails).toBe(solve);
   });
 
   it("shows the recommended targets and recalculates when a cycle break changes", () => {

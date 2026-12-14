@@ -147,8 +147,14 @@ export default function SolveReplayAction({ solve, rows, orientation, loading })
   const [openReplay, setOpenReplay] = useState(null);
   return (
     <>
-      <button type="button" className="text_action" aria-haspopup="dialog" disabled={loading || !replay}
-        title={replay ? undefined : "No replay available for this solve"} onClick={() => setOpenReplay(replay)}>Replay</button>
+      <button type="button" className="icon_button" aria-label="Replay" aria-haspopup="dialog"
+        disabled={loading || !replay} title={replay ? "Replay solve" : "No replay available for this solve"}
+        onClick={() => setOpenReplay(replay)}>
+        <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.25" fill="none" stroke="currentColor" strokeWidth="1.8" />
+          <path d="M10 8.5 15.5 12 10 15.5Z" fill="currentColor" stroke="currentColor" strokeLinejoin="round" />
+        </svg>
+      </button>
       {openReplay && <SolveReplay timeline={openReplay} onClose={() => setOpenReplay(null)} />}
     </>
   );
