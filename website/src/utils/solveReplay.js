@@ -1,7 +1,7 @@
 import { expandCommNotation } from "./commNotation";
-import { getOrientationData } from "./localCommParser";
+import { getOrientationData, normalizeForOrientation } from "./localCommParser";
 
-// Preserve individual turns, including adjacent turns that cancel or make a double.
+// Keep recorded indices intact until the comm boundaries have been resolved.
 function moveText(value) {
   if (!Array.isArray(value)) return String(value ?? "");
   return value.some((part) => part && typeof part === "object")
@@ -103,7 +103,38 @@ function segment(start, end, row = {}) {
   };
 }
 
-function recordedSegments(moves, rows, timeline) {
+function matchesAt(moves, start, expected) {
+  return expected.every((turn, offset) => moves[start + offset] === turn);
+}
+
+// Older backups can have slice notation but no sensor indices. A captured
+// quarter slice takes two face turns. Confirm the entire run before using it.
+function findRecordedRun(moves, next, printed) {
+  if (!printed?.length) return null;
+  const hasSlices = printed.some((move) => /^[MES]/.test(move));
+  const sensorLength = printed.reduce((length, move) => {
+    const layers = /^[MES]/.test(move) ? 2 : 1;
+    return length + layers * (move.endsWith("2") ? 2 : 1);
+  }, 0);
+  const compact = expandCommNotation(printed.join(" "));
+  for (let start = next; start <= moves.length - printed.length; start++) {
+    if (matchesAt(moves, start, printed)) return { start, end: start + printed.length };
+    if (sensorLength === printed.length) continue;
+    let end = start;
+    let count = 0;
+    while (end < moves.length && count < sensorLength) {
+      count += moves[end].endsWith("2") ? 2 : 1;
+      end++;
+    }
+    if (count !== sensorLength) continue;
+    const raw = moves.slice(start, end).join(" ");
+    const alg = hasSlices ? normalizeForOrientation("", raw, "white-green").solveTokens.join(" ") : raw;
+    if (expandCommNotation(alg) === compact) return { start, end };
+  }
+  return null;
+}
+
+function recordedRanges(moves, rows, timeline) {
   const spans = new Map();
   timeline.forEach((event, index) => {
     const id = event?.comm_index;
@@ -117,7 +148,7 @@ function recordedSegments(moves, rows, timeline) {
     const timelineSpan = spans.get(row.comm_index ?? row.index ?? index + 1);
     const explicitStart = positiveIndex(row.move_start_index);
     const explicitEnd = positiveIndex(row.move_end_index);
-    const printed = row.moves || turns(row.alg);
+    const printed = turns(row.alg || row.moves);
     const length = positiveIndex(row.alg_length || row.moveCount) || printed?.length || 0;
     let start, end;
     if (explicitStart || explicitEnd || timelineSpan) {
@@ -125,11 +156,10 @@ function recordedSegments(moves, rows, timeline) {
       end = explicitEnd ?? timelineSpan?.end ?? (start + length);
     } else {
       // Legacy lengths can be compressed display counts. Only attach a name to an identifiable run.
-      if (!printed?.length) return;
-      start = moves.findIndex((move, i) => i >= next && move === printed[0] &&
-        printed.every((turn, j) => moves[i + j] === turn));
-      if (start < 0) return;
-      end = start + printed.length;
+      const match = findRecordedRun(moves, next, printed);
+      if (!match) return;
+      start = match.start;
+      end = match.end;
     }
     next = end;
     ranges.push({ row, start, end });
@@ -142,12 +172,30 @@ function recordedSegments(moves, rows, timeline) {
     const start = Math.min(moves.length, Math.max(next, range.start));
     const end = Math.min(moves.length, range.end);
     if (end <= start) continue;
-    if (start > next) result.push(segment(next, start));
-    result.push(segment(start, end, range.row));
+    if (start > next) result.push({ start: next, end: start });
+    // An incomplete range can't safely play the whole comm a second time.
+    const complete = start === range.start && end === range.end;
+    result.push({ start, end, row: complete ? range.row : undefined });
     next = end;
   }
-  if (next < moves.length) result.push(segment(next, moves.length, result.length ? {} : { label: "Moves" }));
+  if (next < moves.length) result.push({ start: next, end: moves.length, row: result.length ? {} : { label: "Moves" } });
   return result;
+}
+
+// The parser's indices count sensor turns. One displayed M, E, S or double can
+// occupy several of them, so use the displayed sequence for every playback index.
+function replayTimeline(scramble, recorded, ranges) {
+  const moves = [];
+  const segments = [];
+  for (const { start, end, row } of ranges) {
+    const formatted = row?.displayAlg != null && moveText(row.alg).trim() ? turns(row.displayAlg) : null;
+    const stepMoves = formatted ?? recorded.slice(start, end);
+    if (!stepMoves.length) continue;
+    const first = moves.length;
+    moves.push(...stepMoves);
+    segments.push(segment(first, moves.length, row));
+  }
+  return moves.length ? { scramble, moves, segments } : null;
 }
 
 export function buildSolveReplay(solve, { rows = solve?.comm_stats, orientation = solve?.cube_orientation } = {}) {
@@ -168,7 +216,7 @@ export function buildSolveReplay(solve, { rows = solve?.comm_stats, orientation 
   const linkedLabels = linked?.rows.filter((row) => row.label) || [];
   const annotatedRows = linkedLabels.length ? linkedLabels : saved?.rows.filter((row) => row.label) || [];
   const recordedOrientation = solve.cube_orientation || (!reconstruction && orientation) || "white-green";
-  const prefix = reconstruction?.setup.length ? reconstruction.setup
+  let prefix = reconstruction?.setup.length ? reconstruction.setup
     : turns(getOrientationData(recordedOrientation).rotationPrefix);
   const events = Array.isArray(solve.move_timeline) ? solve.move_timeline : [];
   const raw = turns(solve.solve);
@@ -181,33 +229,42 @@ export function buildSolveReplay(solve, { rows = solve?.comm_stats, orientation 
   const fromTimeline = (physical || (timeline.length && Array.from(timeline).every((event) => event?.move)))
     ? turns(timeline.map((event) => event.notation || event.move)) : null;
   const captured = physical && fromTimeline?.length >= (raw?.length || 0) ? fromTimeline : raw;
-  let moves, segments;
+  let moves, ranges;
   // Old text-parser timelines store already-oriented reconstructed 'move' tokens; cube events store 'notation'.
   if (captured?.length || fromTimeline?.length) {
     const reconstructedTimeline = !physical && fromTimeline?.length &&
       (!captured?.length || captured.join(" ") === fromTimeline.join(" "));
     moves = reconstructedTimeline ? fromTimeline : orientTurns(captured, prefix);
-    segments = comms.length ? recordedSegments(moves, comms, timeline) : recordedSegments(moves, annotatedRows, []);
+    // Some imports store comms in the sensor's frame. Keep the scramble and
+    // any unparsed turns in that frame when it alone matches the reconstruction.
+    if (!reconstructedTimeline && prefix.length && comms.length) {
+      const printed = comms.flatMap((row) => turns(row.alg) || []);
+      if (matchesAt(captured, 0, printed) && !matchesAt(moves, 0, printed)) {
+        prefix = [];
+        moves = captured;
+      }
+    }
+    ranges = comms.length ? recordedRanges(moves, comms, timeline) : recordedRanges(moves, annotatedRows, []);
   } else {
     if ((!raw || events.some((event) => event?.notation || event?.move)) && !reconstruction) return null;
     const source = reconstruction?.rows || comms.map((row) => ({ ...row, moves: turns(row.alg) }));
     if (!source.length || source.some((row) => !row.moves?.length)) return null;
     moves = source.flatMap((row) => row.moves);
     let start = 0;
-    segments = source.map((row, index) => {
+    ranges = source.map((row, index) => {
       const end = start + row.moves.length;
       const savedRow = comms.length === source.length ? comms[index] : null;
-      const entry = segment(start, end, { ...row, ...savedRow });
+      const entry = { start, end, row: { ...row, ...savedRow } };
       start = end;
       return entry;
     });
     if (reconstruction && comms.length && comms.length !== source.length) {
-      segments = recordedSegments(moves, comms, timeline);
+      ranges = recordedRanges(moves, comms, timeline);
     } else if (!comms.length && linked && !linkedLabels.length && annotatedRows.length) {
-      segments = recordedSegments(moves, annotatedRows, []);
-    } else if (segments.length === 1 && segments[0].label === "?" && !comms.length && !source[0].label) {
-      segments[0].label = "Moves";
+      ranges = recordedRanges(moves, annotatedRows, []);
+    } else if (ranges.length === 1 && !comms.length && !source[0].label) {
+      ranges[0].row.label = "Moves";
     }
   }
-  return { scramble: [...setup, ...prefix].join(" "), moves, segments };
+  return replayTimeline([...setup, ...prefix].join(" "), moves, ranges);
 }

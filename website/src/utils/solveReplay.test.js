@@ -40,6 +40,39 @@ it("uses physical boundaries for compacted slices, repeated turns and unidentifi
   expect(result.segments[1].execDuration).toBe(0.7);
 });
 
+it("reindexes comms around a cancelled row and retains timing and unparsed turns", () => {
+  const solve = { scramble: "U", solve: "R R F F' D L R' U U R L'" };
+  const rows = [
+    { alg: "R R", displayAlg: "R2", label: "AB", move_start_index: 1, move_end_index: 2 },
+    { alg: "F F'", displayAlg: "", label: "?", move_start_index: 3, move_end_index: 4 },
+    { alg: "M' B B M", displayAlg: "M' B2 M", label: "CD", move_start_index: 6, move_end_index: 11, execDuration: 1.2 },
+  ];
+  const replay = buildSolveReplay(solve, { rows });
+  expect(replay.moves).toEqual(["R2", "D", "M'", "B2", "M"]);
+  expect(intervals(replay)).toEqual([[0, 1, "AB"], [1, 2, "?"], [2, 5, "CD"]]);
+  expect(replay.segments[2].execDuration).toBe(1.2);
+  expect(state(replay.moves.join(" "))).toEqual(state(solve.solve));
+});
+
+it("aligns saved slice comms to older recordings without boundary indices", () => {
+  const solve = { scramble: "B", solve: "F L' R L' R F F L' R L' R L R' U U R L' U" };
+  const rows = [
+    { alg: "M2 B2 M2", displayAlg: "M2 B2 M2", label: "AB" },
+    { alg: "M' B2 M", displayAlg: "M' B2 M", label: "CD" },
+  ];
+  const replay = buildSolveReplay(solve, { rows });
+  expect(replay.moves).toEqual(["F", "M2", "B2", "M2", "M'", "B2", "M", "U"]);
+  expect(intervals(replay)).toEqual([[0, 1, "?"], [1, 4, "AB"], [4, 7, "CD"], [7, 8, "?"]]);
+  expect(state(replay.moves.join(" "))).toEqual(state(solve.solve));
+});
+
+it("keeps a legacy scramble in the same frame as its stored comms", () => {
+  const rows = [{ alg: "R' R'", displayAlg: "R2", move_start_index: 1, move_end_index: 2 }];
+  const replay = buildSolveReplay({ scramble: "R2", solve: "R' R' F" }, { rows, orientation: "yellow-green" });
+  expect(replay.scramble).toBe("R2");
+  expect(replay.moves).toEqual(["R2", "F"]);
+});
+
 it.each(["yellow-green", "white-red", "blue-white", "green-orange", "orange-blue"])(
   "preserves every physical turn in the %s viewing orientation", (orientation) => {
     const scramble = "R' F U2 L B";

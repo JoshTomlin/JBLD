@@ -5816,7 +5816,10 @@ class App extends React.Component {
         execDuration: timing.exec,
       };
     });
-    const reconstructionRows = this.assignReconstructionDisplayPhases(timedRows);
+    const reconstructionRows = this.assignReconstructionDisplayPhases(timedRows).map((comm) => ({
+      ...comm,
+      displayAlg: this.formatReconstructionAlg(comm),
+    }));
     const solveMoveCount = this.getSolveMoveCountForTps(solve);
     const execSeconds = parseFloat(solve.exe_time);
     const solveTps =
@@ -9626,7 +9629,7 @@ class App extends React.Component {
                                 <span className={`reconstruction_comm_label${mismatch ? " reconstruction_comm_mismatch" : ""}`}>
                                   {label.primary}{label.secondary && <span className="reconstruction_comm_label_sub">{label.secondary}</span>}
                                 </span>
-                                <span className="reconstruction_row_main">{this.formatReconstructionAlg(comm) || "--"}</span>
+                                <span className="reconstruction_row_main">{comm.displayAlg || "--"}</span>
                                 <span className="row_recog">{this.formatCommTimingValue(comm.recogDuration)}</span>
                                 <span className="row_exec">{this.formatCommTimingValue(comm.execDuration)}</span>
                               </Row>

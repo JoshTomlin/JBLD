@@ -75,6 +75,7 @@ jest.mock("cubing/notation", () => ({
 }));
 
 import App from "./App";
+import { buildSolveReplay } from "./utils/solveReplay";
 import { connectGanCube } from "gan-web-bluetooth";
 import { Subject } from "rxjs";
 import { getAppUpdate } from "./serviceWorkerRegistration";
@@ -305,6 +306,25 @@ describe("solve details view data", () => {
     expect(app.compactRepeatedTurns("U2 L R' U2 R L'")).toBe("U2 M' B2 M");
     expect(app.compactRepeatedTurns("L M' R'")).toBe("M2");
     expect(app.compactRepeatedTurns("L' M R")).toBe("M2");
+  });
+
+  it("steps through the same simplified comms as Solve details and keeps the DNF tail", () => {
+    const app = new App();
+    const solve = {
+      date: Date.now(), scramble: "F B", cube_orientation: "white-green", DNF: true,
+      solve: "U U L R' U U R L' D' U B F' R R F F' L'",
+      comm_stats: [
+        { phase: "edge", parse_text: "AB", alg: "U U L R' U U R L'", move_start_index: 1, move_end_index: 8 },
+        { phase: "edge", parse_text: "CD", alg: "E", implicit_rotation: "y", move_start_index: 9, move_end_index: 10 },
+        { phase: "unknown", parse_text: "?", alg: "B F'", move_start_index: 11, move_end_index: 12 },
+        { phase: "corner", parse_text: "EF", alg: ["R R F F'", { corner: true }], move_start_index: 13, move_end_index: 16 },
+      ],
+    };
+    const { reconstructionRows } = app.getSolveDetailsViewData(solve, [solve]);
+    const { moves, segments } = buildSolveReplay(solve, { rows: reconstructionRows });
+    expect(reconstructionRows.map((row) => row.displayAlg)).toEqual(["U2 M' B2 M", "E y", "S", "R2"]);
+    expect(moves).toEqual(["U2", "M'", "B2", "M", "E", "y", "S", "R2", "L'"]);
+    expect(segments.map(({ start, end }) => [start, end])).toEqual([[0, 4], [4, 6], [6, 7], [7, 8], [8, 9]]);
   });
 
   it("preserves explicit wide moves instead of leaking rotations across later slice moves", () => {
