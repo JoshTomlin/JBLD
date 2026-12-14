@@ -7325,7 +7325,7 @@ class App extends React.Component {
     const commLookupButton = (
       <button type="button" className="icon_button comm_lookup_trigger" aria-label="Look up comms" title="Look up comms"
         aria-haspopup="dialog" onClick={() => this.setState({ showCommLookup: true })}>
-        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+        <svg viewBox="1.5 1.5 21 21" aria-hidden="true" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
           <circle cx="10.5" cy="10.5" r="6.5" />
           <path d="m15.5 15.5 5 5" />
@@ -9082,7 +9082,6 @@ class App extends React.Component {
                 onClick={() => this.setState({ showSettings: true })}
               >
                 <svg
-                  className="icon_gear_svg"
                   viewBox="0 0 24 24"
                   aria-hidden="true"
                   fill="none"
@@ -9118,7 +9117,7 @@ class App extends React.Component {
                   aria-label="New scramble"
                   onClick={() => this.handle_scramble()}
                 >
-                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <svg viewBox="2 2 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M20 6v5h-5" />
                     <path d="M4 18v-5h5" />
                     <path d="M19 11a7 7 0 0 0-12-4l-3 3" />
@@ -9564,7 +9563,7 @@ class App extends React.Component {
                         <button type="button" className="icon_button" aria-label="Scramble" title="View scramble"
                           aria-haspopup="dialog" disabled={!selectedSolveDetailsData.scramble}
                           onClick={() => this.setState({ showSolveScramble: true, solveScrambleCopied: false })}>
-                          <svg width="21" height="21" viewBox="0 0 21 21" fill="currentColor" aria-hidden="true">
+                          <svg viewBox="-2 -2 25 25" fill="currentColor" aria-hidden="true">
                             {[0.4, 1, 0.7, 0.7, 1, 0.4, 0.7, 0.4, 1].map((opacity, index) => (
                               <rect key={index} x={(index % 3) * 7.5} y={Math.floor(index / 3) * 7.5}
                                 width="6" height="6" rx="1.1" opacity={opacity} />

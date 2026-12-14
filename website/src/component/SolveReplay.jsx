@@ -150,7 +150,7 @@ export default function SolveReplayAction({ solve, rows, orientation, loading })
       <button type="button" className="icon_button" aria-label="Replay" aria-haspopup="dialog"
         disabled={loading || !replay} title={replay ? "Replay solve" : "No replay available for this solve"}
         onClick={() => setOpenReplay(replay)}>
-        <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true">
+        <svg viewBox="0.5 0.5 23 23" aria-hidden="true">
           <circle cx="12" cy="12" r="9.25" fill="none" stroke="currentColor" strokeWidth="1.8" />
           <path d="M10 8.5 15.5 12 10 15.5Z" fill="currentColor" stroke="currentColor" strokeLinejoin="round" />
         </svg>

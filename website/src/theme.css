@@ -106,16 +106,19 @@ body {
   width: 44px;
   bottom: 0;
   right: 12px;
-  padding: 14px;
+  padding: 0;
   border: 0;
   border-radius: 8px;
   color: var(--text-dim);
   background: transparent;
 }
 
-.scramble_refresh_button svg {
-  width: 16px;
-  height: 16px;
+/* Keep the artwork consistent inside the larger touch targets. */
+.icon_button > svg,
+.icon_menu,
+.scramble_refresh_button > svg {
+  width: 20px;
+  height: 20px;
 }
 
 .main_view_solve {
@@ -1390,7 +1393,6 @@ html.digital .timer_on_screen {
   }
   @keyframes cube_connecting { to { opacity: .25; } }
 }
-.header_actions .icon_gear_svg { width: 21px; height: 21px; }
 
 .solve_details_toolbar {
   position: sticky;

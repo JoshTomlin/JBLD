@@ -141,20 +141,15 @@ textarea {
 
 .icon_menu {
   display: inline-grid;
-  gap: 3px;
+  place-content: center;
+  gap: 4px;
 }
 
 .icon_menu span {
-  width: 14px;
+  width: 17px;
   height: 2px;
   border-radius: 999px;
   background: currentColor;
-  display: block;
-}
-
-.icon_gear_svg {
-  width: 18px;
-  height: 18px;
   display: block;
 }
 
@@ -205,11 +200,6 @@ textarea {
   color: var(--text-faint);
   display: grid;
   place-items: center;
-}
-
-.scramble_refresh_button svg {
-  width: 13px;
-  height: 13px;
 }
 
 .scramble_refresh_button:hover,
