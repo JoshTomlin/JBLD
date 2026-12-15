@@ -32,6 +32,24 @@ it("applies a back-wide setup and its inverse as one step each", () => {
   expect(view.container.querySelector(".replay_cube_model").dataset.position).toBe("2");
 });
 
+it("turns only the horizontal middle layer at the start of FR after OJ and QB", () => {
+  const moves = "S U L' E' L2 E L' U' S' R' U' R U M U' R' U r E' L U L' E L U' L'".split(" ");
+  const cube = (position) => <ReplayCube scramble="B L2 D F R' z2" moves={moves} position={position} />;
+  const view = render(cube(18));
+  const colors = () => Object.fromEntries([...view.container.querySelectorAll("[data-slot]")]
+    .map(({ dataset }) => [dataset.slot, dataset.color]));
+  const before = colors();
+  expect(before).toMatchObject({ U: "yellow", F: "green", R: "orange" });
+  view.rerender(cube(19));
+  const after = colors();
+  expect(after).toMatchObject({ U: "yellow", F: "orange", L: "green" });
+  for (const slot of Object.keys(before).filter((slot) => /[UD]/.test(slot))) {
+    expect(after[slot]).toBe(before[slot]);
+  }
+  view.rerender(cube(18));
+  expect(colors()).toEqual(before);
+});
+
 it("seeks from the recorded scramble through wide, slice and whole-cube turns without resetting the camera", () => {
   const moves = ["r", "S2", "F", "y'"];
   const cube = (position) => <ReplayCube scramble="y F' S2 r'" moves={moves} position={position} />;

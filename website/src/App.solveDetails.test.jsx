@@ -401,9 +401,37 @@ describe("solve details view data", () => {
 
     app.state.solveDetailsLibraryByCase["edge:OS"] = { piece_type: "edge", alg: "F R F'" };
     const edited = app.getSolveDetailsViewData(solve, [solve]).edgeRows[1];
-    expect(edited.displayAlg).toBe("U' M U R' E' R U' R' E L F");
+    expect(edited.displayAlg).toBe("U' M U R' E' R U' R' E L F x");
     expect(edited.libraryStatus).toBe("mismatch");
     expect(solve.comm_stats[1].move_start_index).toBe(11);
+  });
+
+  it.each(["", "R' R "])("keeps FR in the solver's frame after QB with a trailing %s", (pair) => {
+    const app = new App();
+    const solve = {
+      scramble: "F B", cube_orientation: "white-green",
+      solve: "B F' L D' R L' F F R' L D' L' B' F R' U' R U L' R B' R' B L " + pair + "D U' F U F' D' U L U' L'",
+      comm_stats: [
+        { phase: "edge", parse_text: "OJ", alg: "S U L' E' L L E L' U' S'", move_start_index: 1, move_end_index: 14 },
+        { phase: "edge", parse_text: "QB", alg: "R' U' R U M U' R' U L", move_start_index: 15, move_end_index: 24 },
+        { phase: "edge", parse_text: "FR", alg: pair + "E' L U L' E L U' L'", move_start_index: 25, move_end_index: pair ? 36 : 34 },
+      ],
+    };
+    app.state.solveDetailsLibraryByCase = {
+      "edge:QB": { piece_type: "edge", alg: "R' U' R U M U' R' U M' R" },
+    };
+    const { reconstructionRows } = app.getSolveDetailsViewData(solve, [solve]);
+    expect(reconstructionRows[1]).toMatchObject({ displayAlg: "R' U' R U M U' R' U r", libraryStatus: "match" });
+    const replay = buildSolveReplay(solve, { rows: reconstructionRows });
+    expect(replay.segments[2].start).toBe(18);
+    expect(replay.moves.slice(17, 20)).toEqual(["r", "E'", "L"]);
+    expect(solve.comm_stats[1].alg).toBe("R' U' R U M U' R' U L");
+  });
+
+  it("keeps opposite outer turns in a corner comm in the sensor frame", () => {
+    const app = new App();
+    expect(app.formatReconstructionAlg({ phase: "corner", alg: "D U' R D R' U U R D' R' U' D'" }))
+      .toBe("D U' R D R' U2 R D' R' U' D'");
   });
 
   it("preserves explicit wide moves instead of leaking rotations across later slice moves", () => {

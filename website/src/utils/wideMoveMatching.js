@@ -1,6 +1,6 @@
 import { normalizeForOrientation } from "./localCommParser";
 import { recordedCommTurns, replayTurns } from "./solveReplay";
-import { faceTurnKey, projectToFaceTurns } from "./wideMoveProjection";
+import { faceTurnKey, projectToFaceTurns, restoreSliceFrame } from "./wideMoveProjection";
 
 const hasWideTurn = (moves) => moves?.some((move) => /^[urfdlb]/.test(move));
 
@@ -53,9 +53,9 @@ function trimPair(row, moves, start, end) {
   };
 }
 
-export function matchWideMoves(solve, rows, orientation, algorithmsForRow) {
+export function matchWideMoves(solve, rows, orientation, algorithmsForRow, formatRow) {
   const options = rows.map((row) => row.implicit_rotation ? [] : candidates(algorithmsForRow(row)));
-  if (!options.some((list) => list.length)) return rows;
+  if (!rows.length || (!formatRow && !options.some((list) => list.length))) return rows;
   const recorded = recordedCommTurns(solve, rows, orientation);
   if (!recorded) return rows;
 
@@ -75,22 +75,25 @@ export function matchWideMoves(solve, rows, orientation, algorithmsForRow) {
     if (start === end) return;
     const row = start === span.start ? original : trimPair(original, moves, start, end);
     const choices = options[index];
-    if (!choices.length) {
-      result.push(row);
-      return;
-    }
-    let match = matchRun(choices, moves, start, end);
-    if (!match && canExtend(moves, end, byRow.get(rows[index + 1]))) {
+    let match = choices.length ? matchRun(choices, moves, start, end) : null;
+    if (choices.length && !match && canExtend(moves, end, byRow.get(rows[index + 1]))) {
       match = matchRun(choices, moves, start, end + 2);
       if (match?.wide) {
         end += 2;
         trimNext = true;
       }
     }
-    result.push(match?.wide ? {
-      ...row, move_start_index: start + 1, move_end_index: end,
-      wideMatch: { alg: match.alg, preferred: match.preferred },
-    } : row);
+    if (match?.wide) {
+      result.push({
+        ...row, move_start_index: start + 1, move_end_index: end,
+        wideMatch: { alg: match.alg, preferred: match.preferred },
+      });
+      return;
+    }
+    const restored = formatRow && row.phase === "edge" && !row.implicit_rotation
+      ? restoreSliceFrame(replayTurns(formatRow(row)), moves.slice(start, end))
+      : null;
+    result.push(restored ? { ...row, restoredAlg: restored.join(" ") } : row);
   });
   return result;
 }

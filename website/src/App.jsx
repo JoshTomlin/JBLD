@@ -3091,10 +3091,11 @@ class App extends React.Component {
 
   formatReconstructionAlg = (comm) => {
     if (comm?.wideMatch) return comm.wideMatch.alg;
+    if (comm?.restoredAlg) return comm.restoredAlg;
+    const edge = comm?.phase === "edge" || (comm?.phase === "unknown" && comm.displayPhase === "edge");
     const formattedAlg = this.compactRepeatedTurns(comm && comm.alg, {
-      convertSlices:
-        comm &&
-        (comm.phase === "edge" || (comm.phase === "unknown" && comm.displayPhase === "edge")),
+      convertSlices: edge,
+      reduceCommutingSlices: edge,
     });
     return [formattedAlg, comm && comm.implicit_rotation].filter(Boolean).join(" ");
   };
@@ -3684,6 +3685,10 @@ class App extends React.Component {
     const entry = this.getSolveDetailsLibraryEntry(comm);
     if (!entry) return this.state.loadingSolveDetailsCommLibrary ? null : "missing";
     if (comm.wideMatch) return comm.wideMatch.preferred ? "match" : "mismatch";
+    if (comm.restoredAlg) {
+      const canonical = (alg) => this.buildAlgReviewComparisonSequence(alg).canonicalTokens.join(" ");
+      return canonical(comm.restoredAlg) === canonical(entry.alg) ? "match" : "mismatch";
+    }
     const used = this.normalizeAlgComparisonText(comm.alg || "", entry.piece_type);
     const preferred = this.normalizeAlgComparisonText(entry.alg || "", entry.piece_type);
     return used && used === preferred ? "match" : "mismatch";
@@ -5766,7 +5771,8 @@ class App extends React.Component {
       (comm) => {
         const entry = this.getSolveDetailsLibraryEntry(comm);
         return entry ? [entry.alg, ...this.getEntryAlternateAlgs(entry)] : [];
-      }
+      },
+      this.formatReconstructionAlg
     );
     const edgeComms = commStats.filter((comm) => comm.phase === "edge");
     const cornerComms = commStats.filter((comm) => comm.phase === "corner");
@@ -7519,8 +7525,7 @@ class App extends React.Component {
             : selectedSolveCommEntry
               ? this.formatAlgLibraryAlg(selectedSolveCommEntry.alg || "", selectedSolveCommEntry.piece_type) || "--"
               : "--",
-          usedAlg: selectedComm.wideMatch?.alg ||
-            this.formatAlgLibraryAlg(selectedComm.alg || "", selectedSolveCommLookup.pieceType) || "--",
+          usedAlg: selectedComm.displayAlg || "--",
           status: selectedComm.libraryStatus,
           timing: this.formatCommTimingPair(selectedComm) || "--",
         }
