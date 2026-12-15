@@ -3132,6 +3132,18 @@ class App extends React.Component {
     return Number.isFinite(seconds) ? seconds.toFixed(1) : "--";
   };
 
+  renderPhaseTime = (rows) => {
+    let seconds = 0;
+    for (const { recogDuration, execDuration } of rows) {
+      if (!Number.isFinite(recogDuration) || !Number.isFinite(execDuration)) {
+        return null;
+      }
+      seconds += recogDuration + execDuration;
+    }
+    const time = this.convert_sec_to_format(Math.round(seconds * 100) / 100);
+    return <span className="reconstruction_phase_detail"> ({time})</span>;
+  };
+
   assignReconstructionDisplayPhases = (rows = []) => {
     const nextKnownDisplayPhases = new Array(rows.length).fill(null);
     let nextKnown = null;
@@ -3306,12 +3318,11 @@ class App extends React.Component {
 
   getTimedMoveOffsets = (solve) =>
     Array.isArray(solve && solve.move_timeline)
-      ? solve.move_timeline
-          .map((move) => {
-            const offset = Number(move && move.time_offset);
-            return Number.isFinite(offset) ? offset : null;
-          })
-          .filter((value) => value !== null)
+      ? solve.move_timeline.map((move) => {
+          // Preserve move indices even when a timestamp is missing.
+          const offset = move?.time_offset;
+          return offset != null && offset !== "" && Number.isFinite(Number(offset)) ? Number(offset) : undefined;
+        })
       : [];
 
   getCommBoundary = (comm, fallbackStart) => {
@@ -9594,7 +9605,7 @@ class App extends React.Component {
                       ].map(([phase, rows]) => rows.length > 0 && (
                         <section className="reconstruction_phase" key={phase} aria-label={phase}>
                           <div className="reconstruction_phase_header">
-                            <div className="reconstruction_phase_title">{phase}</div>
+                            <div className="reconstruction_phase_title">{phase}{this.renderPhaseTime(rows)}</div>
                             <div className="reconstruction_timing_header"><span>Recog</span><span>Exec</span></div>
                           </div>
                           {rows.map((comm, index) => {

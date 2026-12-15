@@ -508,6 +508,46 @@ describe("solve details view data", () => {
     expect(app.getSessionSummary({ solves: [solve] }).successText).toBe("0/1");
   });
 
+  it("shows elapsed time for the displayed rows, including the transition into corners and parity", () => {
+    const app = new App();
+    app.state.selectedSolveDetails = {
+      id: "phase-times",
+      time_solve: 124.11,
+      memo_time: 44.54,
+      exe_time: 79.57,
+      comm_stats: [
+        { phase: "edge", parse_text: "AU", alg: "U M", alg_length: 2 },
+        { phase: "unknown", parse_text: "?", alg: "R U", alg_length: 2 },
+        { phase: "corner", parse_text: "BP", alg: "R D", alg_length: 2 },
+        { phase: "parity", parse_text: "K", alg: "F U", alg_length: 2 },
+      ],
+      move_timeline: [0, 15.13, 17.34, 18.69, 27.79, 74.56, 76.2, 79.57]
+        .map((time_offset) => ({ time_offset })),
+    };
+    app.state.showLastSolveDetails = true;
+    const view = render(app.desktop_layout());
+    const dialog = view.getByRole("dialog", { name: "Solve details" });
+    const titles = dialog.querySelectorAll(".reconstruction_phase .reconstruction_phase_title");
+    expect(Array.from(titles, (title) => title.textContent)).toEqual(["Edges (18.69)", "Corners (1:00.88)"]);
+  });
+
+  it("keeps genuine zero phase times and omits totals with missing timing", () => {
+    const app = new App();
+    app.state.selectedSolveDetails = {
+      id: "partial-times",
+      comm_stats: [
+        { phase: "edge", parse_text: "AU", alg: "U", alg_length: 1 },
+        { phase: "corner", parse_text: "BP", alg: "R D", alg_length: 2 },
+      ],
+      move_timeline: [{ time_offset: 0 }, { time_offset: null }, { time_offset: 2.3 }],
+    };
+    app.state.showLastSolveDetails = true;
+    const view = render(app.desktop_layout());
+    const dialog = view.getByRole("dialog", { name: "Solve details" });
+    const titles = dialog.querySelectorAll(".reconstruction_phase .reconstruction_phase_title");
+    expect(Array.from(titles, (title) => title.textContent)).toEqual(["Edges (0.00)", "Corners"]);
+  });
+
   it("calculates recognition and exec times for each reconstruction row", () => {
     const app = new App();
     const solve = {
