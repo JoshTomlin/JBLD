@@ -11,11 +11,15 @@ const faceletSlots = [
   "LUB LU LFU LB L LF LBD LD LDF", "BUR BU BLU BR B BL BRD BD BDL",
 ].join(" ").split(" ");
 
-export function replayFacelets(turns) {
+const stickerIndex = new Map(faceletSlots.map((slot, index) => [slot, index]));
+
+export function replayFacelets(turns, fromFacelets) {
   const cube = new KPuzzle(experimentalCube3x3x3KPuzzle);
   for (const turn of turns) cube.applyMove(new Move(turn));
   const slots = buildSlotStickerMapFromState(cube.state);
-  return faceletSlots.map((slot) => slots[slot][0]).join("");
+  return faceletSlots.map((slot) =>
+    fromFacelets ? fromFacelets[stickerIndex.get(slots[slot])] : slots[slot][0]
+  ).join("");
 }
 
 export function captureMove(move, event, timestamp, startIndex) {
@@ -59,7 +63,7 @@ export function finishRecording(attempt, moves, moveTimes, events, stoppedAt) {
     if (Number.isInteger(event.serial) && Number.isInteger(previous) && event.serial !== (previous + 1) % 256) {
       warnings.add("The cube move sequence has a gap or repeated serial number.");
     }
-    if (event.recovered) warnings.add("A recovered turn has uncertain timing.");
+    if (event.recovered && event.startIndex >= firstSolveIndex) warnings.add("A recovered turn has uncertain timing.");
     previous = event.serial;
   }
   const offsets = extracted.solveMoveOffsets;
@@ -70,6 +74,9 @@ export function finishRecording(attempt, moves, moveTimes, events, stoppedAt) {
   ).filter(Number.isFinite);
   if (gaps.some((gap) => gap < 0)) warnings.add("Move timestamps are out of order.");
 
+  // Check each interval from the last aligned physical snapshot. A mismatch
+  // before the timer started must not be counted again as an execution error.
+  let reference = null;
   for (const [stage, snapshot, index] of [
     ["initial", attempt.baseline, 0], ["start", attempt.startState, firstSolveIndex],
     ["finish", attempt.endState, moves.length],
@@ -80,9 +87,11 @@ export function finishRecording(attempt, moves, moveTimes, events, stoppedAt) {
       warnings.add("A cube snapshot arrived out of sequence.");
     } else {
       try {
-        if (replayFacelets(moves.slice(0, index)) !== snapshot.facelets) {
+        const turns = moves.slice(reference?.index ?? 0, index);
+        if (replayFacelets(turns, reference?.facelets) !== snapshot.facelets) {
           warnings.add("The " + stage + " cube state disagrees with the recorded turns.");
         }
+        reference = snapshot;
       } catch {
         warnings.add("The recorded moves could not be checked against the cube.");
       }

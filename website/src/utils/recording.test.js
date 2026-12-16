@@ -36,6 +36,23 @@ it("retains original half turns and both clocks, including missed notifications"
   expect(setting.RECORDING.warnings.join(" ")).toMatch(/gap.*recovered.*disagrees/);
 });
 
+it("checks the finish against the measured start without repeating a prior mismatch", () => {
+  const startState = { facelets: replayFacelets(["B", "F", "R"]), serial: 255, index: 2 };
+  const endState = { facelets: replayFacelets(["B"]), serial: 1, index: 4 };
+  const result = finishRecording({ ...attempt, startState, endState }, moves, times, events, 13150);
+  expect(result.RECORDING.warnings).toEqual(["The start cube state disagrees with the recorded turns."]);
+  const wrongFinish = { ...endState, facelets: replayFacelets([]) };
+  const changed = finishRecording({ ...attempt, startState, endState: wrongFinish }, moves, times, events, 13150);
+  expect(changed.RECORDING.warnings.join(" ")).toMatch(/finish cube state disagrees/);
+});
+
+it("keeps a recovered scramble event without questioning the solve timing", () => {
+  const recovered = [{ ...events[0], recovered: true }, ...events.slice(1)];
+  const result = finishRecording(attempt, moves, times, recovered, 13150);
+  expect(result.RECORDING.events[0].recovered).toBe(true);
+  expect(result.RECORDING.warnings).toEqual([]);
+});
+
 it("preserves null timestamp positions and a DNF in both exported titles", () => {
   const setting = finishRecording(attempt, [...moves, "U"], [...times.slice(0, 3), null, 13300], events, 13400);
   expect(JSON.parse(setting.SOLVE_TIME_MOVES)).toEqual([0, null, 0.3]);

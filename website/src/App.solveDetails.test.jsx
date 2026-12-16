@@ -75,6 +75,7 @@ jest.mock("cubing/notation", () => ({
 }));
 
 import App from "./App";
+import { buildLocalSolveResult } from "./utils/localSolveParser";
 import { buildSolveReplay } from "./utils/solveReplay";
 import { connectGanCube } from "gan-web-bluetooth";
 import { Subject } from "rxjs";
@@ -2571,6 +2572,63 @@ describe("history result controls", () => {
       }
     }
   );
+
+  it.each([[false, false], [true, false], [false, true], [true, true]])(
+    "saves a scored GAN solve with warnings and immediately accepts another start (DNF %s, practice %s)",
+    (dnf, practice) => {
+      localStorage.clear();
+      const { app, records } = setup(practice);
+      const warnings = [
+        "A recovered turn has uncertain timing.",
+        "The start cube state disagrees with the recorded turns.",
+        "The finish cube state disagrees with the recorded turns.",
+      ];
+      const setting = {
+        ATTEMPT_ID: "scored", LOCAL_SESSION_ID: "before", SOLVE: "U", SCRAMBLE: "U'",
+        TIME_SOLVE: "189.75", MEMO: "90", PRACTICE_MODE: practice, PRACTICE_TYPE: practice ? "edges" : null,
+        RECORDING: { attemptId: "scored", startedAt: 10, warnings },
+      };
+      buildLocalSolveResult.mockReturnValueOnce({
+        DNF: dnf, success: !dnf, txt: dnf ? "DNF(3:09.75)" : "3:09.75", commStats: [], moveTimeline: [],
+      });
+      app.state.remoteParserAvailable = true;
+      app.handle_parse_solve(setting);
+      expect(app.state.solveResultEditor).toBeNull();
+      expect(localStorage.getItem("pendingResult")).toBeNull();
+      expect(records()).toHaveLength(2);
+      expect(records()[1]).toMatchObject({
+        id: "scored", time_solve: 189.75, DNF: dnf, recordingContext: { warnings }, manualResult: false,
+      });
+      expect(app.handle_onStart_timer(200000)).toBe(true);
+    }
+  );
+
+  it("recovers an already scored warning-only draft once, without reopening the old dialog", async () => {
+    localStorage.clear();
+    const { app, records } = setup();
+    const recording = { attemptId: "draft", warnings: ["Uncertain timing"] };
+    const setting = { ATTEMPT_ID: "draft", LOCAL_SESSION_ID: "one", SOLVE: "R", RECORDING: recording };
+    const solve = { id: "draft", time_solve: 189.75, DNF: true, recordingContext: recording };
+    localStorage.setItem("pendingResult", JSON.stringify({ setting, solve }));
+    app.ensureSessionStorage = () => ({ sessions: [{ id: "one", solves: records() }], activeSessionId: "one" });
+    app.recoverUnfinishedResults();
+    await app.localDatabaseWritePromise;
+    expect(app.state.solveResultEditor).toBeNull();
+    expect(records()[1]).toEqual(solve);
+    expect(localStorage.getItem("pendingResult")).toBeNull();
+    app.recoverUnfinishedResults();
+    expect(records()).toHaveLength(2);
+  });
+
+  it("still asks for a result if the parser failed to score the recording", () => {
+    localStorage.clear();
+    const { app, records } = setup();
+    buildLocalSolveResult.mockImplementationOnce(() => { throw new Error("Missing case"); });
+    app.runLocalParse({ ATTEMPT_ID: "failed", SOLVE: "U", TIME_SOLVE: "12.00", RECORDING: { warnings: [] } });
+    expect(app.state.solveResultEditor.solve.parseError).toBe("Missing case");
+    expect(records()).toHaveLength(1);
+    localStorage.clear();
+  });
 
   it("freezes the session, settings and mode while accepting a final GAN turn exactly once", () => {
     jest.useFakeTimers();

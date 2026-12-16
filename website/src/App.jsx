@@ -4089,6 +4089,18 @@ class App extends React.Component {
     this.setState((state) => ({ solveResultEditor: { ...state.solveResultEditor, ...patch } }));
   };
 
+  saveNewAttempt = (setting, solve) => {
+    const append = (solves, row) => solves.some((item) => item.id === row.id) ? solves : [...solves, row];
+    if (setting.PRACTICE_TYPE) {
+      this.persistPracticeSolves(append(this.practiceSolvesCache, {
+        ...solve, practice_type: setting.PRACTICE_TYPE, practice_label: this.getPracticeLabel(setting.PRACTICE_TYPE),
+      }));
+    } else {
+      this.updateActiveSessionSolves((solves) => append(solves, solve), setting.LOCAL_SESSION_ID);
+    }
+    this.markAlgLibraryCommsSeen(solve.comm_stats, solve.date);
+  };
+
   saveSolveResultEditor = async (event) => {
     event.preventDefault();
     const editor = this.state.solveResultEditor;
@@ -4109,16 +4121,7 @@ class App extends React.Component {
     };
     try {
       if (editor.newAttempt) {
-        const setting = editor.newAttempt;
-        const solve = saveResult(editor.solve);
-        if (setting.PRACTICE_TYPE) {
-          this.persistPracticeSolves([...this.practiceSolvesCache, {
-            ...solve, practice_type: setting.PRACTICE_TYPE, practice_label: this.getPracticeLabel(setting.PRACTICE_TYPE),
-          }]);
-        } else {
-          this.updateActiveSessionSolves((solves) => [...solves, solve], setting.LOCAL_SESSION_ID);
-        }
-        this.markAlgLibraryCommsSeen(solve.comm_stats, solve.date);
+        this.saveNewAttempt(editor.newAttempt, saveResult(editor.solve));
       } else {
         await this.updateSolveRecord(editor.solve, saveResult);
       }
@@ -6243,13 +6246,11 @@ class App extends React.Component {
       localResult = buildLocalSolveResult(setting, this.convert_sec_to_format);
     } catch (error) {
       setting.RECORDING.warnings.push("The recorded moves could not be parsed.");
-      this.askForAttemptResult(setting, null, error.message);
+      this.askForAttemptResult(setting, error.message);
       return;
     }
-    if (setting.RECORDING?.warnings.length) {
-      this.askForAttemptResult(setting, localResult);
-      return;
-    }
+    // A recovered turn or disagreeing snapshot is diagnostic. Keep the
+    // parser's result editable in History without blocking the next solve.
     this.setState({
       parsed_solve: localResult,
       parsed_solve_cubedb: localResult.cubedb || null,
@@ -6885,8 +6886,8 @@ class App extends React.Component {
     }, attempt.gan ? 400 : 0);
   };
 
-  askForAttemptResult = (setting, data = null, parseError = null) => {
-    const result = data || {
+  askForAttemptResult = (setting, parseError = null) => {
+    const result = {
       txt: [this.convert_sec_to_format(Number(setting.TIME_SOLVE)), "", "Scramble:", setting.SCRAMBLE].join("\n"),
       commStats: [], moveTimeline: [], DNF: false,
     };
@@ -6955,8 +6956,21 @@ class App extends React.Component {
         if (!sessions.some((session) => String(session.id) === String(setting.LOCAL_SESSION_ID))) {
           setting.LOCAL_SESSION_ID = activeSessionId;
         }
-        this.setState({ solveResultEditor: { solve: draft.solve, result: "", category: "", stage: "",
-          customReason: "", newAttempt: setting } });
+        // Older builds left a scored recording awaiting confirmation for
+        // warnings alone. Keep its original ID, time and result on upgrade.
+        if (setting.SOLVE && !draft.solve.manualResult && !draft.solve.parseError &&
+            typeof draft.solve.DNF === "boolean" && setting.RECORDING?.warnings?.length) {
+          this.saveNewAttempt(setting, draft.solve);
+          saved.add(setting.ATTEMPT_ID);
+          this.localDatabaseWritePromise.then((ok) => {
+            if (ok !== false && this.parseJsonStorage("pendingResult", null)?.setting?.ATTEMPT_ID === setting.ATTEMPT_ID) {
+              this.safeRemoveLocalStorageItem("pendingResult");
+            }
+          });
+        } else {
+          this.setState({ solveResultEditor: { solve: draft.solve, result: "", category: "", stage: "",
+            customReason: "", newAttempt: setting } });
+        }
       }
     }
     // Never replay a POST on startup. Parse any interrupted request locally.

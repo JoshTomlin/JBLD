@@ -37,7 +37,7 @@ The principal views are:
 
 The timer snapshots the attempt ID, session, mode, scramble, settings and first solve index on start. [`recording.js`](../website/src/utils/recording.js) keeps the stop time and, for GAN, the time of the last turn. A brief hold on restarting lets final cube events arrive. [`extractRecordedSolve.js`](../website/src/utils/extractRecordedSolve.js) keeps missing timestamps aligned to the original turns.
 
-The direct GAN path keeps the original move, serial number, available device and host clocks, receipt time, and mapping to expanded turns. It requests facelets at start and stop. Where available, snapshots are checked in the physical cube frame. Serial gaps, recovered events and inconsistent snapshots prompt a result check. Times without solve turns also open the result editor, with memo and execution left unmeasured.
+The direct GAN path keeps the original move, serial number, available device and host clocks, receipt time, and mapping to expanded turns. It requests facelets at start and stop. Each aligned snapshot is checked against the turns since the previous snapshot. Parsed solves save automatically, including DNFs. Serial gaps, uncertain solve timings and inconsistent snapshots remain visible in Solve details. Only an unparseable recording or a time without solve turns requires a manual result. Without turns, memo and execution stay unmeasured.
 
 [`normalizeForOrientation`](../website/src/utils/localCommParser.js) converts the configured cube orientation to a common reference frame. It keeps separate representations where needed:
 
