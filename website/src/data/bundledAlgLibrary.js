@@ -11928,11 +11928,11 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "notes": null
   },
   {
-    "id": "twist-ro",
+    "id": "twist-gr",
     "pieceType": "twist",
     "sheetName": "bundled-twists.csv",
     "rowIndex": 36,
-    "caseCode": "RO",
+    "caseCode": "GR",
     "notation": "[D R' D' R : U2] [R' D R : U2]",
     "expandedAlg": "D R' D' R U2 R' D R D' R' D R U2 R' D' R",
     "description": "[D R' D' R : U2] [R' D R : U2]",
@@ -12270,9 +12270,9 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "rowIndex": 60,
     "caseCode": "FN",
     "notation": "U' Right Twist x3 U'",
-    "expandedAlg": "U' R' D R D' R' D R D' U R' D R D' R' D R D' U R' D R D' R' D R D' U",
+    "expandedAlg": "U' R' D R D' R' D R D' U R' D R D' R' D R D' U R' D R D' R' D R D' U'",
     "description": "U' Right Twist x3 U'",
-    "alg": "U' R' D R D' R' D R D' U R' D R D' R' D R D' U R' D R D' R' D R D' U",
+    "alg": "U' R' D R D' R' D R D' U R' D R D' R' D R D' U R' D R D' R' D R D' U'",
     "memoWord": null,
     "category": "3-Twister",
     "notes": null
@@ -12284,9 +12284,9 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "rowIndex": 61,
     "caseCode": "IQ",
     "notation": "U' Left Twist x3 U'",
-    "expandedAlg": "U' D R' D' R D R' D' R U D R' D' R D R' D' R U D R' D' R D R' D' R U",
+    "expandedAlg": "U' D R' D' R D R' D' R U D R' D' R D R' D' R U D R' D' R D R' D' R U'",
     "description": "U' Left Twist x3 U'",
-    "alg": "U' D R' D' R D R' D' R U D R' D' R D R' D' R U D R' D' R D R' D' R U",
+    "alg": "U' D R' D' R D R' D' R U D R' D' R D R' D' R U D R' D' R D R' D' R U'",
     "memoWord": null,
     "category": "3-Twister",
     "notes": null
@@ -12340,9 +12340,9 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "rowIndex": 65,
     "caseCode": "NT",
     "notation": "BO TN",
-    "expandedAlg": "U' R D R' U R D' R2' F' R D' U' R' D R U2 R' D' R U' D R' F R",
+    "expandedAlg": "U' R D R' U R D' R' R' F' R D' U' R' D' R U2 R' D R U' D R' F R",
     "description": "BO TN",
-    "alg": "U' R D R' U R D' R2' F' R D' U' R' D R U2 R' D' R U' D R' F R",
+    "alg": "U' R D R' U R D' R' R' F' R D' U' R' D' R U2 R' D R U' D R' F R",
     "memoWord": null,
     "category": "TOWY",
     "notes": null
@@ -12606,9 +12606,9 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "rowIndex": 84,
     "caseCode": "IS",
     "notation": "DH SI",
-    "expandedAlg": "U' R D' R' U' R D R' U2 D R' D F2 D' R D R' F2 R D2",
+    "expandedAlg": "U' R D' R' U' R D R' U2 D2 R' F2 R D' R' D F2 D' R D'",
     "description": "DH SI",
-    "alg": "U' R D' R' U' R D R' U2 D R' D F2 D' R D R' F2 R D2",
+    "alg": "U' R D' R' U' R D R' U2 D2 R' F2 R D' R' D F2 D' R D'",
     "memoWord": null,
     "category": "TOWY",
     "notes": null
@@ -12782,11 +12782,11 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "notes": null
   },
   {
-    "id": "twist-hl",
+    "id": "twist-lt",
     "pieceType": "twist",
     "sheetName": "bundled-twists.csv",
     "rowIndex": 97,
-    "caseCode": "HL",
+    "caseCode": "LT",
     "notation": "TL UO",
     "expandedAlg": "D' R U R' D2 R U' R' D' U' R' U R' D R U' R' D' R2 U",
     "description": "TL UO",
@@ -13473,10 +13473,10 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "sheetName": "bundled-flips.csv",
     "rowIndex": 48,
     "caseCode": "RT",
-    "notation": "R2' E' [R S' R' , F2] R2 E'",
-    "expandedAlg": "R2' E' R S' R' F2 R S R' F2 R2 E'",
-    "description": "R2' E' [R S' R' , F2] R2 E'",
-    "alg": "R2' E' R S' R' F2 R S R' F2 R2 E'",
+    "notation": "R2' E' [R S' R' , F2] R2 E",
+    "expandedAlg": "R2' E' R S' R' F2 R S R' F2 R2 E",
+    "description": "R2' E' [R S' R' , F2] R2 E",
+    "alg": "R2' E' R S' R' F2 R S R' F2 R2 E",
     "memoWord": null,
     "category": "Special",
     "notes": null
@@ -13852,9 +13852,9 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "rowIndex": 9,
     "caseCode": "I",
     "notation": "L' U2 [Y Perm] U2 L",
-    "expandedAlg": "L U2 F R U' R' U' R U R' F' R U R' U' R' F R F' U2 L'",
+    "expandedAlg": "L' U2 F R U' R' U' R U R' F' R U R' U' R' F R F' U2 L",
     "description": "L' U2 [Y Perm] U2 L",
-    "alg": "L U2 F R U' R' U' R U R' F' R U R' U' R' F R F' U2 L'",
+    "alg": "L' U2 F R U' R' U' R U R' F' R U R' U' R' F R F' U2 L",
     "memoWord": null,
     "category": "A set-up",
     "notes": null
@@ -14034,9 +14034,9 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
     "rowIndex": 22,
     "caseCode": "X",
     "notation": "D' U R2 U' [J Perm] R2 U' D",
-    "expandedAlg": "D' U R2 U' R U R' F' R U R' U' R' F R2 U' R U' D'",
+    "expandedAlg": "D' U R2 U' R U R' F' R U R' U' R' F R2 U' R U' D",
     "description": "D' U R2 U' [J Perm] R2 U' D",
-    "alg": "D' U R2 U' R U R' F' R U R' U' R' F R2 U' R U' D'",
+    "alg": "D' U R2 U' R U R' F' R U R' U' R' F R2 U' R U' D",
     "memoWord": null,
     "category": "W set-up",
     "notes": null
@@ -24617,4 +24617,52 @@ const BUNDLED_ALG_LIBRARY_ENTRIES = [
 
 export function getBundledAlgLibraryEntries() {
   return BUNDLED_ALG_LIBRARY_ENTRIES.map((entry) => ({ ...entry }));
+}
+
+// Only the fields that changed since the v5 seed are needed to identify
+// untouched values on upgrade. Keep both historical HL rows in source order.
+const previousFields = {
+  "parity-i": {
+    "alg": "L U2 F R U' R' U' R U R' F' R U R' U' R' F R F' U2 L'"
+  },
+  "parity-x": {
+    "alg": "D' U R2 U' R U R' F' R U R' U' R' F R2 U' R U' D'"
+  },
+  "flip-rt": {
+    "alg": "R2' E' R S' R' F2 R S R' F2 R2 E'",
+    "description": "R2' E' [R S' R' , F2] R2 E'"
+  },
+  "twist-fn": {
+    "alg": "U' R' D R D' R' D R D' U R' D R D' R' D R D' U R' D R D' R' D R D' U"
+  },
+  "twist-iq": {
+    "alg": "U' D R' D' R D R' D' R U D R' D' R D R' D' R U D R' D' R D R' D' R U"
+  },
+  "twist-nt": {
+    "alg": "U' R D R' U R D' R2' F' R D' U' R' D R U2 R' D' R U' D R' F R"
+  },
+  "twist-is": {
+    "alg": "U' R D' R' U' R D R' U2 D R' D F2 D' R D R' F2 R D2"
+  },
+  "twist-gr": {
+    "id": "twist-ro",
+    "caseCode": "RO"
+  },
+  "twist-lt": {
+    "id": "twist-hl",
+    "caseCode": "HL"
+  }
+};
+
+export function getPreviousBundledAlgLibraryEntries() {
+  return getBundledAlgLibraryEntries().map((entry) => {
+    const prior = previousFields[entry.id];
+    if (!prior) return entry;
+    return {
+      ...entry,
+      ...prior,
+      expandedAlg: prior.alg ?? entry.expandedAlg,
+      notation: prior.description ?? entry.notation,
+    };
+  });
 }

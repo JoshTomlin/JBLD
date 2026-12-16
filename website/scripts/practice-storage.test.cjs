@@ -7,7 +7,7 @@ const { test } = require("node:test");
 const babel = require("@babel/core");
 const { PGlite } = require("@electric-sql/pglite");
 
-function loadStorageModule(db) {
+function loadStorageModule(db, entry = "utils/localDatabase") {
   const modules = new Map();
   const load = (filename) => {
     if (modules.has(filename)) return modules.get(filename);
@@ -30,7 +30,7 @@ function loadStorageModule(db) {
     new Function("require", "module", "exports", code)(localRequire, module, module.exports);
     return module.exports;
   };
-  return load(path.resolve(__dirname, "../src/utils/localDatabase.js"));
+  return load(path.resolve(__dirname, `../src/${entry}.js`));
 }
 
 test("practice storage survives migration, reload, recovery and reset", async (t) => {
@@ -61,6 +61,29 @@ test("practice storage survives migration, reload, recovery and reset", async (t
     await t.test("rolls back a failed replacement without dropping existing history", async () => {
       await assert.rejects(storage.persistPracticeSolvesToDatabase([solves[0], solves[0]]));
       assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), solves);
+    });
+    await t.test("appends, edits and deletes without rewriting unrelated practice records", async () => {
+      const loaded = await storage.loadPracticeSolvesFromDatabase();
+      const added = { ...loaded[0], id: "added", date: 600 };
+      await db.exec(`
+        CREATE FUNCTION protect_practice() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'Unrelated practice solve touched'; END
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER untouched BEFORE DELETE OR UPDATE ON practice_solves
+          FOR EACH ROW WHEN (OLD.id = 'practice-200') EXECUTE FUNCTION protect_practice();
+      `);
+      await storage.persistPracticeSolvesToDatabase([...loaded, added]);
+      const edited = { ...loaded[3], dnf_reason: "My review" };
+      const next = [...loaded.slice(1, 3), edited, ...loaded.slice(4), added];
+      await storage.persistPracticeSolvesToDatabase(next);
+      assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), next);
+      // The deletion preceding a rejected update must roll back too.
+      const invalid = next.slice(1).map((row) => row.id === "practice-200" ? { ...row, DNF: true } : row);
+      await assert.rejects(storage.persistPracticeSolvesToDatabase(invalid), /Unrelated practice solve touched/);
+      assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), next);
+      await db.exec("DROP TRIGGER untouched ON practice_solves");
+      await storage.persistPracticeSolvesToDatabase([added, ...loaded]);
+      assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), [added, ...loaded]);
     });
     await t.test("replays a complete pending snapshot, including deletions", async () => {
       const recovered = solves.slice(1);
@@ -132,9 +155,16 @@ test("migrates fallback algorithm edits without overwriting later database edits
   try {
     const storage = loadStorageModule(db);
     const entry = { id: "edge-ab", piece_type: "edge", case_code: "AB", sheet_name: "bundled-edges.csv", alg: "R U R'", memo_word: "My custom memo", description: "My custom notation", alternate_algs: ["R U2 R'"] };
+    const seeds = loadStorageModule(db, "data/bundledAlgLibrary");
+    const oldCase = seeds.getPreviousBundledAlgLibraryEntries().find((row) => row.id === "parity-x");
+    const correctedCase = seeds.getBundledAlgLibraryEntries().find((row) => row.id === "parity-x");
     await storage.importAlgLibraryEntries([{ ...entry, memo_word: "Abe" }]);
-    cache.set("jbld-local-alg-library", JSON.stringify([entry]));
+    cache.set("jbld-local-app-meta", JSON.stringify({ alg_library_seed_version: "2026-06-19-v5" }));
+    cache.set("jbld-local-alg-library", JSON.stringify([entry, { ...oldCase, memo_word: "Old fallback memo" }]));
     await storage.bootstrapFallbackAlgLibrary();
+    const repaired = (await storage.getBackupAlgLibraryEntries()).find((row) => row.id === "parity-x");
+    assert.equal(repaired.alg, correctedCase.alg);
+    assert.equal(repaired.memo_word, "Old fallback memo");
     const migrated = (await storage.getAlgLibraryEntries({ pieceType: "edge" })).entries[0];
     assert.equal(migrated.memo_word, "My custom memo");
     assert.deepEqual(migrated.alternate_algs, ["R U2 R'"]);
@@ -282,6 +312,149 @@ test("restore success waits for the post-commit filesystem flush", async () => {
     assert.equal(await save, "finished");
   } finally {
     release();
+    await db.close();
+  }
+});
+
+test("session changes survive startup, retries and reopen without replacing other solves", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "jbld-changes-"));
+  let db = new PGlite(dir);
+  let storage = loadStorageModule(db);
+  const { getSessionChanges, applySessionChanges } = loadStorageModule(db, "utils/sessionChanges");
+  const old = { id: "one", solves: Array.from({ length: 251 }, (_, index) => ({
+    id: `solve-${index}`, date: index + 1, time_solve: 20,
+  })) };
+  const database = { sessions: [old], activeSessionId: old.id };
+  const summary = { ...old, solves: [], solveCount: 251 };
+  const cached = { sessions: [summary], activeSessionId: old.id };
+  const created = { id: "two", name: "Accuracy", tags: ["Blue", "Weekend"], solves: [] };
+  const early = { id: "early", date: 350, time_solve: 30, memo_time: null, exe_time: null, fluidness: null,
+    recordingContext: { parserVersion: "test-2", settings: { CORNER_BUFFER: "UBL" } },
+    recommendationOverrides: { edges: ["UB"], corners: [] },
+    manualResult: true, DNF: true, dnf_confirmation: { version: 1, turn: 17 } };
+  try {
+    await storage.persistDatasetToDatabase(database);
+    await assert.rejects(storage.persistDatasetToDatabase(cached), /incomplete history/);
+    await assert.rejects(storage.persistDatasetToDatabase({ sessions: [{ ...old, incomplete: true }] }), /incomplete history/);
+    const create = getSessionChanges(cached, [summary, created], created.id);
+    const add = getSessionChanges({ sessions: [summary, created], activeSessionId: created.id },
+      [{ ...summary, solves: [early] }, created], created.id);
+    const overlay = applySessionChanges(database, [create, add]);
+    assert.equal(overlay.sessions[0].solves.length, 252);
+    assert.equal(overlay.activeSessionId, "two");
+
+    // A trigger catches any whole-history rewrite or edit of an unrelated row.
+    await db.exec(`
+      CREATE FUNCTION preserve_first_solve() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'Unrelated solve changed'; END
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER no_rewrite BEFORE DELETE OR UPDATE ON solves
+        FOR EACH ROW WHEN (OLD.id = 'solve-0') EXECUTE FUNCTION preserve_first_solve();
+    `);
+    await storage.persistSessionChangesToDatabase([create, add]);
+    await storage.persistSessionChangesToDatabase([create, add]);
+    const switched = getSessionChanges(overlay, overlay.sessions, "one");
+    assert.deepEqual(switched.sessions, []);
+    assert.deepEqual(switched.solves, []);
+    await storage.persistSessionChangesToDatabase([switched]);
+
+    const comm = { phase: "corner", special_type: "rotation", raw_comm: ["UFR", "UBL", "twist"],
+      recog_time: 0, exec_time: null, target_a: "A", target_b: "B" };
+    const edited = { ...early, comm_stats: [comm, { ...comm, target_a: "F", target_b: "G", recog_time: 0.8 }] };
+    const next = [{ ...old, solves: [old.solves[0], ...old.solves.slice(2), edited] }, { ...created, archived: true }];
+    const edit = getSessionChanges({ ...overlay, activeSessionId: "one" }, next, "one");
+    assert.deepEqual(edit.deletedSolveIds, ["solve-1"]);
+    assert.equal(edit.solves.length, 1);
+    await storage.persistSessionChangesToDatabase([edit]);
+    await storage.persistSessionChangesToDatabase([edit]);
+    await db.exec("DELETE FROM app_meta WHERE key='comm_projection_v2'");
+    await db.close();
+    db = new PGlite(dir);
+    storage = loadStorageModule(db);
+    const reloaded = await storage.loadDatasetFromDatabase();
+    assert.equal(reloaded.activeSessionId, "one");
+    assert.equal(reloaded.sessions.length, 2);
+    const archived = reloaded.sessions.find((session) => session.id === "two");
+    assert.equal(archived.name, "Accuracy");
+    assert.equal(archived.archived, true);
+    assert.deepEqual(archived.tags, created.tags);
+    const history = reloaded.sessions.find((session) => session.id === "one").solves;
+    assert.equal(history.length, 251);
+    assert(!history.some((solve) => solve.id === "solve-1"));
+    const record = history.find((solve) => solve.id === early.id);
+    for (const field of ["recordingContext", "recommendationOverrides", "manualResult", "dnf_confirmation", "memo_time", "exe_time", "fluidness", "comm_stats"]) {
+      assert.deepEqual(record[field], edited[field]);
+    }
+    const { rows } = await db.query("SELECT * FROM solve_comms ORDER BY comm_index");
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].case_id, rows[1].case_id);
+    assert.equal(rows[0].is_recognized, true);
+    assert.equal(rows[0].is_success, null);
+    assert.equal(rows[0].recog_time, null);
+    assert.equal(rows[0].exec_time, null);
+    assert.equal(rows[1].recog_time, 0.8);
+    assert.equal(rows[0].special_type, "twist");
+    assert.deepEqual((await db.query("SELECT twist_count, parse_version FROM solves WHERE id = 'early'")).rows,
+      [{ twist_count: 2, parse_version: "test-2" }]);
+    const moved = reloaded.sessions.map((session) => session.id === "two"
+      ? { ...session, archived: false, solves: [record] }
+      : { ...session, solves: history.filter((solve) => solve !== record) });
+    const move = getSessionChanges(reloaded, moved, "one");
+    assert.deepEqual(move.deletedSolveIds, []);
+    await storage.persistSessionChangesToDatabase([move]);
+    assert.deepEqual((await storage.loadDatasetFromDatabase()).sessions.find((session) => session.id === "two").solves, [record]);
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("seed updates repair untouched fields and retain user edits, aliases and review dates", async () => {
+  const db = new PGlite();
+  const storage = loadStorageModule(db);
+  const seeds = loadStorageModule(db, "data/bundledAlgLibrary");
+  const previousEntries = seeds.getPreviousBundledAlgLibraryEntries();
+  const entries = seeds.getBundledAlgLibraryEntries();
+  try {
+    await storage.replaceBundledAlgLibraryEntries(previousEntries);
+    const edits = { description: "Mine", alg: "R U2 R'", memoWord: "Custom", notes: "right hand", category: "Review", alternateAlgs: ["D U"] };
+    await storage.updateAlgLibraryEntry("parity-i", edits);
+    await storage.updateAlgLibraryMemo("parity-x", "My X");
+    await db.exec("UPDATE alg_library_entries SET last_seen_at = '2026-11-01T00:00:00Z' WHERE id='twist-ro'");
+    const backup = (await storage.getBackupAlgLibraryEntries()).filter((row) =>
+      ["parity-i", "parity-x", "twist-ro"].includes(row.id));
+    await storage.replaceBundledAlgLibraryEntries(entries, { previousEntries });
+    const byId = new Map((await storage.getBackupAlgLibraryEntries()).map((row) => [row.id, row]));
+    assert.equal(byId.has("twist-ro"), false);
+    assert.equal(byId.get("twist-gr").last_seen_at.toISOString(), "2026-11-01T00:00:00.000Z");
+    assert.equal(byId.get("twist-lt").alg, entries.find((row) => row.id === "twist-lt").alg);
+    assert.equal(byId.get("twist-hl").alg, entries.find((row) => row.id === "twist-hl").alg);
+    assert.equal(byId.get("parity-x").alg, entries.find((row) => row.id === "parity-x").alg);
+    assert.equal(byId.get("parity-x").memo_word, "My X");
+    const personal = byId.get("parity-i");
+    for (const field of ["description", "alg", "category", "notes"]) assert.equal(personal[field], edits[field]);
+    assert.equal(personal.memo_word, edits.memoWord);
+    assert.deepEqual(personal.alternate_algs, edits.alternateAlgs);
+    await storage.replaceBundledAlgLibraryEntries(entries, { reset: true });
+    const reset = (await storage.getBackupAlgLibraryEntries()).find((row) => row.id === "parity-i");
+    assert.equal(reset.alg, entries.find((row) => row.id === "parity-i").alg);
+    const { readSolveBackup } = loadStorageModule(db, "utils/solveBackup");
+    const restore = async (version) => {
+      const data = await readSolveBackup({ text: async () => JSON.stringify({
+        version, sessions: [{ id: "a", solves: [] }], algLibrary: { entries: backup },
+      }) });
+      await storage.restoreBackupToDatabase(data);
+      return new Map((await storage.getBackupAlgLibraryEntries()).map((row) => [row.id, row]));
+    };
+    const legacy = await restore(3);
+    assert.equal(legacy.get("parity-x").alg, byId.get("parity-x").alg);
+    assert.equal(legacy.get("parity-x").memo_word, "My X");
+    assert.equal(legacy.get("parity-i").alg, edits.alg);
+    assert.equal(legacy.has("twist-ro"), false);
+    // An explicit edit back to the old algorithm in a new backup is user data.
+    const current = await restore(4);
+    assert.equal(current.get("parity-x").alg, backup.find((row) => row.id === "parity-x").alg);
+  } finally {
     await db.close();
   }
 });

@@ -35,6 +35,7 @@ class Setting extends React.Component {
             parse_with_letter_pair: true,
             gen_with_move_count: true,
             edge_buffer: "UF",
+            parity_edge_partner: "UR",
             corner_buffer: "UFR",
             cube_oreintation : "yellow-green",
             scramble_type : "3x3",
@@ -49,6 +50,7 @@ class Setting extends React.Component {
             parse_with_letter_pair: props.cur_setting["PARSE_TO_LETTER_PAIR"],
             gen_with_move_count: props.cur_setting["GEN_WITH_MOVE_COUNT"],
             edge_buffer: props.cur_setting["EDGES_BUFFER"],
+            parity_edge_partner: props.cur_setting.PARITY_EDGE_PARTNER || "UR",
             corner_buffer: props.cur_setting["CORNER_BUFFER"],
             cube_oreintation : props.cur_setting["CUBE_OREINTATION"],
             scramble_type : props.cur_setting["SCRAMBLE_TYPE"],
@@ -99,6 +101,7 @@ class Setting extends React.Component {
   handle_save_setting = () => {
     const setting = {
       EDGES_BUFFER: this.state.edge_buffer,
+      PARITY_EDGE_PARTNER: this.state.parity_edge_partner,
       CORNER_BUFFER: this.state.corner_buffer,
       CUBE_OREINTATION : this.state.cube_oreintation,
       SCRAMBLE_TYPE : this.state.scramble_type,
@@ -131,6 +134,7 @@ class Setting extends React.Component {
       localStorage.removeItem("setting");
       const setting = {
         EDGES_BUFFER: "UF",
+        PARITY_EDGE_PARTNER: "UR",
         CORNER_BUFFER: "UFR",
         CUBE_OREINTATION: "yellow-green",
         PARSE_TO_LETTER_PAIR: true,
@@ -181,6 +185,14 @@ class Setting extends React.Component {
             <span>Edge buffer</span>
             <select value={this.state.edge_buffer} onChange={this.handle_edge_buffer}>
               {EDGE_BUFFERS.map((buffer) => <option key={buffer} value={buffer}>{buffer}</option>)}
+            </select>
+          </label>
+          <label className="preference_row">
+            <span>Parity edge swap</span>
+            <select value={this.state.parity_edge_partner}
+              onChange={(event) => this.updateSettingState({ parity_edge_partner: event.target.value })}>
+              <option value="UR">UF ↔ UR</option>
+              <option value="UB">UF ↔ UB</option>
             </select>
           </label>
           <label className="preference_row">

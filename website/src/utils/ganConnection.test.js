@@ -67,3 +67,17 @@ it("times out a device that only sends invalid state, even if the GATT write han
     jest.useRealTimers();
   }
 });
+
+it("forwards subsequent snapshots separately without resetting the move stream", async () => {
+  const events$ = new Subject();
+  const onEvent = jest.fn();
+  const onSnapshot = jest.fn();
+  const connection = subscribeGanCube({ events$, sendCubeCommand: jest.fn() }, onEvent, onSnapshot);
+  events$.next(facelets);
+  await connection.ready;
+  events$.next(move);
+  events$.next({ ...facelets, serial: 12 });
+  expect(onSnapshot).toHaveBeenCalledWith({ ...facelets, serial: 12 });
+  expect(onEvent.mock.calls).toEqual([[facelets], [move]]);
+  connection.unsubscribe();
+});

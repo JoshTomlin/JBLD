@@ -12,10 +12,7 @@ const normalizeTimeArray = (rawTimes) => {
     try {
       return normalizeTimeArray(JSON.parse(rawTimes));
     } catch (_error) {
-      return rawTimes
-        .split(",")
-        .map((value) => Number(value))
-        .filter((value) => Number.isFinite(value));
+      return normalizeTimeArray(rawTimes.split(","));
     }
   }
 
@@ -23,14 +20,14 @@ const normalizeTimeArray = (rawTimes) => {
     return [];
   }
 
-  return rawTimes
-    .map((value) => Number(value))
-    .filter((value) => Number.isFinite(value));
+  return rawTimes.map((value) =>
+    value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null
+  );
 };
 
 const buildSolveTitle = ({ dateSolve, totalText, memoText, execText, fluidness, isDnf }) => {
   const parts = [];
-  const timeBlock = `${totalText}(${memoText},${execText})`;
+  const timeBlock = memoText === null ? totalText : `${totalText}(${memoText},${execText})`;
   parts.push(isDnf ? `DNF(${timeBlock})` : timeBlock);
 
   if (fluidness !== null && fluidness !== undefined) {
@@ -118,18 +115,18 @@ export const buildCubedbUrl = ({ scramble, solve, title, execTime, rotationPrefi
 
 export function buildLocalSolveResult(setting, formatSeconds) {
   const totalTime = Number(setting.TIME_SOLVE || 0);
-  const memoTime = Number(setting.MEMO || 0);
-  const execTime = Math.max(totalTime - memoTime, 0);
+  const memoTime = setting.MEMO === null ? null : Number(setting.MEMO || 0);
+  const execTime = memoTime === null ? null : Math.max(totalTime - memoTime, 0);
   const totalText = formatSeconds(totalTime);
-  const memoText = formatSeconds(memoTime);
-  const execText = formatSeconds(execTime);
+  const memoText = memoTime === null ? null : formatSeconds(memoTime);
+  const execText = execTime === null ? null : formatSeconds(execTime);
   const solveMoves = splitMoves(setting.SOLVE || "");
   const moveTimestamps = normalizeTimeArray(setting.SOLVE_TIME_MOVES);
   const firstMoveTimestamp = moveTimestamps.length ? moveTimestamps[0] : null;
   const moveTimesAreTimestamps =
     firstMoveTimestamp !== null && Math.abs(firstMoveTimestamp) > 1000000;
   const timeOffsets = moveTimestamps.map((value) => {
-    if (firstMoveTimestamp === null) {
+    if (value === null || firstMoveTimestamp === null) {
       return null;
     }
 
@@ -137,8 +134,9 @@ export function buildLocalSolveResult(setting, formatSeconds) {
       ? Number(((value - firstMoveTimestamp) / 1000).toFixed(2))
       : Number((value - firstMoveTimestamp).toFixed(2));
   });
+  const timedMoves = timeOffsets.filter(Number.isFinite).length;
   const fluidness =
-    execTime > 0 && timeOffsets.length
+    execTime > 0 && Number.isFinite(timeOffsets[timeOffsets.length - 1])
       ? Number(
           (
             ((timeOffsets[timeOffsets.length - 1] || 0) / execTime) *
@@ -146,15 +144,15 @@ export function buildLocalSolveResult(setting, formatSeconds) {
           ).toFixed(2)
         )
       : null;
+  const commAnalysis = buildLocalCommAnalysis(setting);
   const title = buildSolveTitle({
     dateSolve: setting.DATE_SOLVE,
     totalText,
     memoText,
     execText,
     fluidness,
-    isDnf: false,
+    isDnf: !commAnalysis.solved,
   });
-  const commAnalysis = buildLocalCommAnalysis(setting);
   const moveTimeline = solveMoves.map((notation, index) => {
     const comm = commAnalysis.commStats.find(
       (entry) => index + 1 >= entry.move_start_index && index + 1 <= entry.move_end_index
@@ -204,7 +202,7 @@ export function buildLocalSolveResult(setting, formatSeconds) {
     "",
     "//local pwa analysis",
     `// Move count ${solveMoves.length}`,
-    moveTimestamps.length ? `// Timed moves ${moveTimestamps.length}` : "// Timed moves unavailable",
+    timedMoves ? `// Timed moves ${timedMoves}` : "// Timed moves unavailable",
     "",
     "Solve:",
     ...(commAnalysis.rotationPrefix ? [`${commAnalysis.rotationPrefix} // memo`] : []),
@@ -233,7 +231,7 @@ export function buildLocalSolveResult(setting, formatSeconds) {
     solve: setting.SOLVE || "",
     stats: {
       totalMoves: solveMoves.length,
-      timedMoves: moveTimestamps.length,
+      timedMoves,
       totalComms: commAnalysis.commStats.length,
     },
   };

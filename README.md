@@ -30,6 +30,14 @@ JBLD turns the recorded moves into a structured reconstruction so those question
 - Provides practice, algorithm review, history, statistics, import/export, and CubeDB links.
 - Works as an installable PWA; the core timer, parser, library, and history are available offline after the app has been cached.
 
+## Reviewing a session
+
+- Use **Sessions** to rename, tag or archive sessions. **History** can move a solve to another session and undo the move.
+- A timer stop with no recorded solve turns asks for **OK**, **+2** or **DNF**. Unmeasured splits stay blank.
+- In **Solve details**, **Why this DNF?** shows the remaining pieces and possible repairs. Replay the original and the suggested change before saving a reason. An edit that solves the cube cannot establish what you remembered.
+- **Practise next** on Stats and Solve details links recurring issues to focused drills. The recent attempts view includes DNFs alongside successful times.
+- **Settings → Cube setup → Parity edge swap** defaults to **UF ↔ UR**. If you previously saved UF ↔ UB, select UF ↔ UR there to use the bundled parity convention.
+
 ## How reconstruction works
 
 1. The timer records the scramble, solve moves, and move timestamps.

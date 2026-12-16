@@ -78,7 +78,7 @@ const orientationDict = {
   "red-white": "z' y'",
   "red-green": "z'",
   "red-yellow": "z' y",
-  "red-blue": "y2 z'",
+  "red-blue": "y2 z",
 };
 
 const inverseRotationMap = {
@@ -92,7 +92,7 @@ const inverseRotationMap = {
   "z'": "z",
   z2: "z2",
 };
-const orientationRotationSequences = Array.from(
+export const orientationRotationSequences = Array.from(
   new Set(Object.values(orientationDict).map((value) => (value || "").trim()))
 );
 
@@ -861,8 +861,13 @@ function buildParityLabel(tokens, bufferToken, letterPairs = {}) {
 }
 
 export function parseSolvedToComm(lastSolvedPieces, buffers) {
-  const { edgeBuffer, cornerBuffer } = buffers;
-  const parityCase = detectParityCase(lastSolvedPieces, buffers);
+  const { edgeBuffer } = buffers;
+  // Slot keys are in Reid order (URB), but the scheme uses UBR for that same sticker.
+  const cornerBuffer = buffers.cornerBuffer in lastSolvedPieces
+    ? buffers.cornerBuffer
+    : Object.keys(lastSolvedPieces).find((key) =>
+      toCanonicalStickerName(key) === toCanonicalStickerName(buffers.cornerBuffer)) || buffers.cornerBuffer;
+  const parityCase = detectParityCase(lastSolvedPieces, { edgeBuffer, cornerBuffer });
   if (parityCase) {
     return parityCase;
   }
@@ -941,7 +946,7 @@ export function buildCommentDisplay(comm, pieceType, parseToLetterPair, letterPa
       : toCanonicalStickerName(token);
   const mappedComm = comm.map(mapToken);
   const edgeBufferToken = parseToLetterPair ? letterPairs[buffers.edgeBuffer] || buffers.edgeBuffer : buffers.edgeBuffer;
-  const cornerBufferToken = parseToLetterPair ? letterPairs[buffers.cornerBuffer] || buffers.cornerBuffer : buffers.cornerBuffer;
+  const cornerBufferToken = mapToken(buffers.cornerBuffer);
 
   if (pieceType.parity) {
     const edgeTargets = mappedComm.slice(0, 2);
@@ -1140,6 +1145,7 @@ function buildCommStat({
     move_end_index: moveEndIndex,
     parse_text: commentDisplay.parseText,
     raw_comm: parsed.comm,
+    parity_target_sticker: parsed.parityLabelToken || null,
     implicit_rotation: implicitRotation || null,
   };
 }
@@ -1209,7 +1215,24 @@ function shouldAcceptCommSegment(lastSolvedPieces, parsed, spanLength) {
   );
 }
 
+// One sticker per cubie identifies both position and orientation. No
+// supported comm changes more than three pieces in BOTH orbits.
+function exceedsCommSize(reference, tokens) {
+  let edges = 0;
+  let corners = 0;
+  for (let i = 0; i < 24; i += 2) {
+    if (reference[i] !== tokens[i]) edges += 1;
+  }
+  if (edges <= 3) return false;
+  for (let i = 24; i < 48; i += 3) {
+    if (reference[i] !== tokens[i]) corners += 1;
+  }
+  return corners > 3;
+}
+
 function evaluateCommWindow({
+  variants,
+  debug,
   referenceTokens,
   currentState,
   startIndex,
@@ -1217,29 +1240,21 @@ function evaluateCommWindow({
   buffers,
 }) {
   const spanLength = endIndex - startIndex + 1;
-  const baseTokens = stateToSlotTokens(currentState);
-  const candidates = [{ rotation: "", tokens: baseTokens }];
-
-  orientationRotationSequences.forEach((rotation) => {
-    if (!rotation) {
-      return;
-    }
-    candidates.push({
-      rotation,
-      tokens: rotateStateTokens(currentState, rotation),
-    });
-  });
-
   let fallback = null;
-  for (const candidate of candidates) {
-    const lastSolvedPieces = diffSolvedState(referenceTokens, candidate.tokens);
+  for (const rotation of orientationRotationSequences) {
+    if (!variants.has(rotation)) {
+      variants.set(rotation, rotateStateTokens(currentState, rotation));
+    }
+    const tokens = variants.get(rotation);
+    if (!debug && exceedsCommSize(referenceTokens, tokens)) continue;
+    const lastSolvedPieces = diffSolvedState(referenceTokens, tokens);
     const parsed = parseSolvedToComm(lastSolvedPieces, buffers);
     const result = {
       lastSolvedPieces,
       parsed,
       spanLength,
-      implicitRotation: candidate.rotation || null,
-      resolvedTokens: candidate.tokens,
+      implicitRotation: rotation || null,
+      resolvedTokens: tokens,
       accepted: shouldAcceptCommSegment(lastSolvedPieces, parsed, spanLength),
     };
 
@@ -1256,7 +1271,7 @@ function evaluateCommWindow({
     parsed: { comm: [], pieceType: { edge: false, corner: false, parity: false } },
     spanLength,
     implicitRotation: null,
-    resolvedTokens: baseTokens,
+    resolvedTokens: variants.get(""),
     accepted: false,
   };
 }
@@ -1372,6 +1387,8 @@ export function buildLocalCommAnalysis(setting) {
     });
   }
 
+  // Rejected spans revisit the same end states with different starts.
+  const orientationsByEnd = stateTokensAfterMove.map((tokens) => new Map([["", tokens]]));
   let cursor = 0;
   let currentReferenceTokens = initialReferenceTokens;
   const combinedRotationLookaheadMoves = 48;
@@ -1380,8 +1397,12 @@ export function buildLocalCommAnalysis(setting) {
     let acceptedSegment = null;
     let acceptedEnd = null;
 
-    for (let end = cursor; end < coreSolveTokens.length; end += 1) {
+    // Shorter spans are never accepted, but remain visible in diagnostics.
+    const firstEnd = setting.DEBUG_COMM_DELTAS ? cursor : cursor + 3;
+    for (let end = firstEnd; end < coreSolveTokens.length; end += 1) {
       const candidateSegment = evaluateCommWindow({
+        variants: orientationsByEnd[end],
+        debug: setting.DEBUG_COMM_DELTAS,
         referenceTokens: currentReferenceTokens,
         currentState: stateSnapshotsAfterMove[end],
         startIndex,

@@ -66,7 +66,7 @@ const rotationFaces = { x: "R", y: "U", z: "F" };
 const sliceOnFace = { L: "M", R: "M'", D: "E", U: "E'", F: "S", B: "S'" };
 const rotationOnFace = { R: "x", L: "x'", U: "y", D: "y'", F: "z", B: "z'" };
 
-function orientTurns(moves, rotations) {
+export function orientTurns(moves, rotations) {
   if (!rotations.length) return moves;
   return moves.map((move) => {
     const base = move[0];

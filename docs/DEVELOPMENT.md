@@ -49,13 +49,13 @@ cd website
 npm test -- --watchAll=false --runInBand
 ```
 
-Run the real PGlite practice-storage integration checks with Node 22:
+Use Node 22 for the PGlite session, library and practice storage integration checks.
 
 ```bash
 npm run test:storage
 ```
 
-These checks cover migration, histories larger than the recovery cache, reopening the database, failed-write rollback, recovery snapshots, and resets.
+These checks cover startup with a compact session cache, incremental writes, migration, reopening, failed-write rollback, recovery snapshots, preserving customised algorithms, and resets. The frontend suite checks all 1,003 bundled algorithms with the cube engine, including the full UF ↔ UR parity finish.
 
 Run one suite while working on parser behaviour:
 

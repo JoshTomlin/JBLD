@@ -1,0 +1,74 @@
+.session_directory_row,
+.session_move_notice {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+.session_directory_row + .session_directory_row,
+.session_archives { border-top: 1px solid var(--line); }
+.session_directory_row .session_choice { min-width: 0; }
+.session_directory_row .session_tags { color: var(--accent); }
+.session_edit,
+.session_move_notice button,
+.history_record .history_move {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--accent);
+  font-size: 0.85rem;
+}
+.session_archives summary { padding-block: 0.8rem; color: var(--text-soft); }
+.session_form,
+.session_form label {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+}
+.session_form { gap: 1rem; }
+.session_form p { margin: 0; color: var(--text-soft); }
+.session_form small { color: var(--text-dim); }
+.session_form input:not([type="checkbox"]),
+.session_form select,
+.session_tag_filter {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem;
+}
+.session_tag_filter { margin-block: 0.3rem; font-size: 0.9rem; }
+.session_form .session_archive { display: flex; gap: 0.5rem; align-items: center; }
+.session_archive input { accent-color: var(--accent); width: 1rem; height: 1rem; }
+.session_form button[type="submit"] {
+  min-height: 44px;
+  border: 0;
+  border-radius: 0.55rem;
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+.session_form button:disabled { opacity: 0.5; }
+.history_record .history_move {
+  position: relative;
+  z-index: 1;
+  grid-area: 1 / 3 / span 2;
+  color: var(--text-dim);
+}
+.history_record .history_move:hover { color: var(--accent); }
+.session_move_notice {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--panel);
+  padding: 0 0.75rem;
+  font-size: 0.9rem;
+}
+.session_move_notice span { margin-inline-end: auto; overflow-wrap: anywhere; }

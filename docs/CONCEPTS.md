@@ -100,7 +100,7 @@ Some three-corner twists are executed as two normal commutators. The move parser
 
 An odd number of edge or corner targets cannot always be paired normally. In 3BLD this produces a **parity** case, usually handled by a dedicated algorithm or a pseudo-swap convention.
 
-The parser recognizes the characteristic mixed edge/corner state and records parity separately. The recommender also detects odd target counts and identifies the parity target before grouping the remaining targets into pairs.
+The parser records a mixed two-edge, two-corner swap as parity. In Recommended Solve, the last unpaired corner is the parity target. The edge trace reserves the swap selected under **Settings → Cube setup → Parity edge swap**. The default pseudo-swap is **UF ↔ UR**, matching the bundled parity algorithms. UF ↔ UB remains available for a custom library. With the default selected, an oriented UR edge already at UF closes the buffer cycle immediately. If other edges are displaced, the first memo letter is a cycle break.
 
 ## Floating cycles
 

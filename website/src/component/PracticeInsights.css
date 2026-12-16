@@ -1,0 +1,61 @@
+.insight_section {
+  display: grid;
+  min-width: 0;
+  gap: .45rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+  color: var(--text);
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+}
+.insight_heading, .practice_pick, .insight_summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem 1rem;
+  flex-wrap: wrap;
+}
+.insight_heading > span, .practice_pick span, .insight_summary, .insight_hint {
+  display: block;
+  color: var(--text-dim);
+  font-size: .8rem;
+  line-height: 1.5;
+}
+.insight_summary { display: flex; }
+.insight_hint p { margin: .35rem 0; max-width: 75ch; }
+.insight_hint summary { cursor: pointer; padding-block: .3rem; }
+.insight_error { color: #ff9a9a; }
+.practice_pick { padding: .2rem 0; }
+.practice_pick + .practice_pick { border-top: 1px solid var(--line); padding-top: .5rem; }
+.practice_pick > :first-child { min-width: 8rem; flex: 1; overflow-wrap: anywhere; }
+.practice_pick_actions, .insight_switch { display: flex; align-items: center; gap: .4rem; }
+.insight_heading button, .practice_pick_actions button, .insight_switch button {
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: .4rem .7rem;
+  min-height: 38px;
+  font: inherit;
+  font-size: .84rem;
+  color: var(--text-soft);
+  background: transparent;
+}
+.practice_pick_actions button:last-child, .insight_heading button, .insight_switch button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.insight_section button:hover, .insight_switch button:hover { background: var(--panel); }
+.attempt_marks { display: flex; gap: .2rem; flex-wrap: wrap; }
+.attempt_marks button {
+  flex: 0 1 calc(5% - .2rem);
+  min-width: 28px;
+  min-height: 34px;
+  background: var(--bg-soft);
+  color: var(--accent);
+  border: 0;
+  border-radius: 5px;
+  font-size: 1rem;
+}
+.attempt_marks .attempt_dnf { color: #ff9a9a; font-weight: 700; }
+@media (max-width: 710px) {
+  .attempt_marks button { flex-basis: calc(10% - .2rem); min-width: 0; padding: 0; }
+}

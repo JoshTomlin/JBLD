@@ -108,10 +108,10 @@ export function useLetterKeys({ letters, containerRef, onLetter, onPasteAnswer, 
   return [typed, clearTyped];
 }
 
-function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, onLengthChange }) {
+function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, onLengthChange, focusSticker, onReads }) {
   const full = mode === "full";
   const identify = mode === "identify";
-  const makeRound = (previousSticker) => createTraceRound({ settings, mode, pieceType, previousSticker, chainLength: chainLength || undefined });
+  const makeRound = (previousSticker) => createTraceRound({ settings, mode, pieceType, previousSticker, focusSticker, chainLength: chainLength || undefined });
   const [round, setRound] = useState(() => full ? null : makeRound());
   const [position, setPosition] = useState(0);
   const [feedback, setFeedback] = useState("");
@@ -122,6 +122,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   const [cornerSplit, setCornerSplit] = useState(0);
   const [finishedAt, setFinishedAt] = useState(null);
   const exercise = useRef(null);
+  const firstError = useRef(null);
   const step = full ? round?.prompt : round?.targets[position];
   const activePiece = step?.pieceType || pieceType;
   const letters = useMemo(() => getDrillTargetGroups(activePiece, settings, { includeBuffer: true })
@@ -141,6 +142,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   }, [ready]);
 
   function startFull(withTimer) {
+    firstError.current = null;
     const session = startFullTrace(makeRound());
     const now = performance.now();
     setRound(session);
@@ -165,6 +167,16 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   function scoreRead(count, skipped) {
     const firstTry = count - (rejection || revealed || skipped ? 1 : 0);
     setScore((previous) => ({ firstTry: previous.firstTry + firstTry, total: previous.total + count }));
+    if (onReads) {
+      const reads = full ? round.phases[round.phaseIndex].reads.slice(round.readIndex, round.readIndex + count)
+        : round.targets.slice(position, position + count);
+      onReads(reads.map((read, index) => ({
+        mode: "trace", exercise: mode, pieceType: read.pieceType, caseCode: read.letter, sticker: read.sticker,
+        firstError: index === 0 ? firstError.current : null, matched: index > 0 || firstTry === count,
+        skipped: index === 0 && skipped, revealed: index === 0 && revealed,
+      })));
+    }
+    firstError.current = null;
   }
 
   function advanceFull(next) {
@@ -219,6 +231,8 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
         }
       }
     }
+    // Log only a known sticker label, never arbitrary keyboard or clipboard input.
+    if (!revealed && !rejection) firstError.current = letters.find((letter) => normalize(letter) === normalize(value)) || null;
     rejectLetter(value);
     clearTyped();
   }
@@ -309,12 +323,13 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   );
 }
 
-export default function TracePractice({ settings = {} }) {
+export default function TracePractice({ settings = {}, onReads, focus, onClearFocus }) {
   const containerRef = useRef(null);
-  const [pieceType, setPieceType] = useState("edge");
+  const [pieceType, setPieceType] = useState(focus?.pieceType || "edge");
   const [mode, setMode] = useState("identify");
   const [chainLength, setChainLength] = useState(4);
-  const exerciseKey = JSON.stringify([mode, pieceType, settings.LETTER_PAIRS_DICT,
+  const focusSticker = mode === "identify" && focus?.pieceType === pieceType ? focus.sticker : null;
+  const exerciseKey = JSON.stringify([mode, pieceType, focusSticker, settings.LETTER_PAIRS_DICT,
     settings.CORNER_BUFFER, settings.EDGES_BUFFER, settings.CUBE_OREINTATION, settings.RECOMMENDED_CYCLE_BREAK_PRIORITY, chainLength]);
   return (
     <section className="trace_practice" ref={containerRef} aria-label="Trace practice">
@@ -338,7 +353,11 @@ export default function TracePractice({ settings = {} }) {
           </React.Fragment>
         )}
       </div>
+      {focusSticker && <button type="button" className="trace_reveal" onClick={onClearFocus}>
+        {focusSticker} piece · Return to all stickers
+      </button>}
       <TraceExercise key={exerciseKey} containerRef={containerRef} settings={settings} mode={mode} pieceType={pieceType}
+        focusSticker={focusSticker} onReads={onReads}
         chainLength={chainLength} onLengthChange={setChainLength} />
     </section>
   );

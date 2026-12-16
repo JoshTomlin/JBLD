@@ -51,6 +51,13 @@ jobs:
           set -euxo pipefail
           npm ci --legacy-peer-deps --verbose 2>&1 | tee ../npm-ci.log
 
+      - name: Test cube logic, recordings and storage
+        run: |
+          npm test -- --watchAll=false --runInBand
+          npm run test:storage
+        env:
+          CI: "true"
+
       - name: Build PWA
         shell: bash
         run: |

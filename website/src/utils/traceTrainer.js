@@ -185,7 +185,7 @@ export function advanceFullTrace(session, sticker) {
 }
 
 export function createTraceRound({
-  mode = "pair", pieceType = "edge", settings = {}, previousSticker, targetStickers, chainLength, random = Math.random,
+  mode = "pair", pieceType = "edge", settings = {}, previousSticker, targetStickers, focusSticker, chainLength, random = Math.random,
 } = {}) {
   if (mode === "full") return createFullRound(settings, random);
   const corner = pieceType === "corner";
@@ -198,8 +198,10 @@ export function createTraceRound({
   if (targetStickers && (mode !== "pair" || !Array.isArray(targetStickers) || targetStickers.length !== 2)) return null;
 
   if (mode === "identify") {
-    const candidates = groups.flatMap(({ stickers: group }) => group);
-    const { id, letter } = pick(candidates.filter(({ id }) => id !== previousSticker));
+    const focus = focusSticker && groups.find((group) => group.stickers.some(({ id }) => id === focusSticker));
+    const candidates = focus ? focus.stickers : groups.flatMap(({ stickers: group }) => group);
+    // With only two edge stickers, a no-repeat rule would give away every answer.
+    const { id, letter } = pick(focus ? candidates : candidates.filter(({ id }) => id !== previousSticker));
     return {
       mode, pieceType, buffer,
       slotMap: canonicalMap(buildSlotStickerMapFromState(state)),

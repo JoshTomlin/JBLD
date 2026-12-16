@@ -94,3 +94,17 @@ it("preserves a custom first sticker on a miss and still allows Undo and Show pa
   expect(view.getByText("ÅB海")).toBeTruthy();
   expect(view.queryByRole("group", { name: "Letter pad" })).toBeNull();
 });
+
+it("focuses a pair in both directions while retaining every valid answer to a shared reverse cue", async () => {
+  const entries = [row("AB", "Abe"), row("DC", "Abe"), row("EF", "Elf")];
+  const view = render(<MemoPractice focus={entries[1]} loadEntries={async () => entries} />);
+  await view.findByRole("heading", { name: "DC" });
+  press(view, "Show word");
+  press(view, "Instant");
+  expect(view.getByRole("heading", { name: "Abe" })).toBeTruthy();
+  press(view, "Show pair");
+  expect(view.getByText("AB / DC")).toBeTruthy();
+  press(view, "Instant");
+  expect(view.getByText("All caught up.")).toBeTruthy();
+  expect(Object.keys(readMemoReviews())).toHaveLength(2);
+});

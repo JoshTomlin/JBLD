@@ -3,6 +3,7 @@ export function extractRecordedSolveData({
   moveTimes = [],
   timeStart = null,
   timeFinish = null,
+  firstSolveIndex: recordedBoundary,
 }) {
   const safeMoves = Array.isArray(moves) ? moves : [];
   const safeMoveTimes = Array.isArray(moveTimes) ? moveTimes : [];
@@ -10,9 +11,11 @@ export function extractRecordedSolveData({
   const hasValidTimeFinish = Number.isFinite(timeFinish);
   const normalizedFinish = hasValidTimeFinish ? timeFinish : Number.POSITIVE_INFINITY;
 
-  let firstSolveIndex = safeMoveTimes.findIndex(
-    (timestamp) => hasValidTimeStart && Number.isFinite(timestamp) && timestamp >= timeStart
-  );
+  let firstSolveIndex = Number.isInteger(recordedBoundary)
+    ? Math.max(0, Math.min(recordedBoundary, safeMoves.length))
+    : safeMoveTimes.findIndex(
+      (timestamp) => hasValidTimeStart && Number.isFinite(timestamp) && timestamp >= timeStart
+    );
 
   if (firstSolveIndex === -1) {
     firstSolveIndex = safeMoves.length;
@@ -20,6 +23,7 @@ export function extractRecordedSolveData({
 
   const scramble = [];
   const solve = [];
+  const solveMoveTimes = [];
   let memoTime = null;
 
   for (let index = 0; index < safeMoves.length; index += 1) {
@@ -36,21 +40,16 @@ export function extractRecordedSolveData({
         memoTime = Math.max((timestamp - timeStart) / 1000, 0);
       }
       solve.push(move);
+      solveMoveTimes.push(timestamp);
     }
   }
 
-  if (!solve.length && firstSolveIndex < safeMoves.length) {
-    solve.push(...safeMoves.slice(firstSolveIndex));
-  }
-
-  const solveMoveTimes = safeMoveTimes
-    .slice(firstSolveIndex, firstSolveIndex + solve.length)
-    .filter((timestamp) => Number.isFinite(timestamp));
-  const solveMoveOffsets = solveMoveTimes.length
-    ? solveMoveTimes.map((timestamp, index) =>
-        index === 0 ? 0 : Number(((timestamp - solveMoveTimes[0]) / 1000).toFixed(2))
-      )
-    : [];
+  const first = solveMoveTimes[0];
+  const solveMoveOffsets = solveMoveTimes.map((timestamp) =>
+    Number.isFinite(first) && Number.isFinite(timestamp)
+      ? Number(((timestamp - first) / 1000).toFixed(2))
+      : null
+  );
 
   return {
     scramble,

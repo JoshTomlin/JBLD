@@ -9,15 +9,20 @@ import { subscribeGanCube } from "./utils/ganConnection";
 import Setting from "./component/Settings";
 import "bootstrap/dist/css/bootstrap.css";
 import Timer from "./component/Timer";
+import RecordingSummary from "./component/RecordingSummary";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
+import SessionDirectory, { MoveSolveDialog } from "./component/SessionDirectory";
 import CommLookup from "./component/CommLookup";
 import CubeAction from "./component/CubeAction";
 import SolveReplayAction from "./component/SolveReplay";
+import DnfReview from "./component/DnfReview";
 import { matchWideMoves } from "./utils/wideMoveMatching";
 import DrillTargets from "./component/DrillTargets";
 import TracePractice from "./component/TracePractice";
 import MemoPractice from "./component/MemoPractice";
+import { AttemptWindow, CaseHistory, PracticeScope, PractiseNext } from "./component/PracticeInsights";
+import { commHistory, focusedQueue, libraryKey, observeSolve } from "./utils/practiceInsights";
 import { getDrillTargetGroups, filterDrillTargets } from "./utils/drillTargets";
 import { DEFAULT_LETTER_PAIRS } from "./utils/letterScheme";
 import { getAppUpdate } from "./serviceWorkerRegistration";
@@ -28,9 +33,9 @@ import { LIBRARY_PREFERENCES_KEY, normalizeLibraryPreferences, normalizeLibraryF
 import { applySolveResult, getSolveResult, parseDnfReason, formatDnfReason } from "./utils/solveResult";
 import { Helmet } from "react-helmet";
 import { buildSolveAnalysis } from "./utils/bldParser";
-import { buildLocalCommAnalysis, normalizeForOrientation } from "./utils/localCommParser";
+import { buildLocalCommAnalysis, getOrientationData, orientationRotationSequences, normalizeForOrientation } from "./utils/localCommParser";
 import { buildLocalSolveResult } from "./utils/localSolveParser";
-import { readSolveBackup } from "./utils/solveBackup";
+import { drillBackup, readSolveBackup } from "./utils/solveBackup";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
 import {
   calculateMeanOfThree,
@@ -39,7 +44,8 @@ import {
   computeSessionBestStats,
   isDnfValue,
 } from "./utils/solveAverages";
-import { extractRecordedSolveData } from "./utils/extractRecordedSolve";
+import { historyView, rankInHistory, sessionCsv } from "./utils/historyView";
+import { captureMove, finishRecording } from "./utils/recording";
 import { expandCommNotation, expandLibraryNotation, hasCommNotation } from "./utils/commNotation";
 import { repairStoredLibraryCase } from "./utils/algLibraryNotation";
 import {
@@ -71,7 +77,7 @@ import {
   getLocalDatabaseSummary,
   loadDatasetFromDatabase,
   markAlgLibraryEntriesSeen,
-  persistDatasetToDatabase,
+  persistSessionChangesToDatabase,
   restoreBackupToDatabase,
   persistPracticeSolvesToDatabase,
   queryLocalDatabase,
@@ -80,9 +86,11 @@ import {
   updateAlgLibraryEntry,
   updateAlgLibraryMemo,
 } from "./utils/localDatabase";
-import { getBundledAlgLibraryEntries } from "./data/bundledAlgLibrary";
+import { getBundledAlgLibraryEntries, getPreviousBundledAlgLibraryEntries } from "./data/bundledAlgLibrary";
+import { applySessionChanges, getSessionChanges } from "./utils/sessionChanges";
+import { mergeRemoteSessions, mergeRemoteSolve, withServerRecording } from "./utils/remoteSessions";
 import { APP_LAST_COMMIT_DATE_ISO } from "./buildMeta";
-import { formatSydneyDateKey, formatSydneyDateTime, formatSydneyIso } from "./utils/sydneyTime";
+import { formatSydneyDateKey, formatSydneyDateTime } from "./utils/sydneyTime";
 
 import LZString from "lz-string";
 import "react-base-table/styles.css";
@@ -90,7 +98,7 @@ import "./secondary.css";
 
 const APP_LAST_UPDATED_LABEL = APP_LAST_COMMIT_DATE_ISO
   ? formatSydneyDateTime(APP_LAST_COMMIT_DATE_ISO, { includeYear: true }) : "Unknown";
-const BUNDLED_ALG_LIBRARY_VERSION = "2026-06-19-v5";
+const BUNDLED_ALG_LIBRARY_VERSION = "2026-12-15-v6";
 const FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT = 250;
 const FULL_SESSION_LOCAL_STORAGE_CHAR_LIMIT = 2500000;
 const PRACTICE_LOCAL_STORAGE_SOLVE_LIMIT = 300;
@@ -110,42 +118,19 @@ function serverTimestamp(value) {
 }
 
 const ALG_REVIEW_CUBE_DEFINITION = experimentalCube3x3x3KPuzzle;
-const ALG_REVIEW_ROTATION_SEQUENCES = [
-  "",
-  "y",
-  "y2",
-  "y'",
-  "x",
-  "x y",
-  "x y2",
-  "x y'",
-  "x'",
-  "x' y",
-  "x' y2",
-  "x' y'",
-  "x2",
-  "x2 y",
-  "x2 y2",
-  "x2 y'",
-  "z",
-  "z y",
-  "z y2",
-  "z y'",
-  "z'",
-  "z' y",
-  "z' y2",
-  "z' y'",
-];
 
 class App extends React.Component {
   constructor() {
     super();
     this.GiikerCube = this.GiikerCube.bind(this);
+    this.recordingEvents = [];
     this.connectGanCubeDirect = this.connectGanCubeDirect.bind(this);
     this.newMovesNotation = this.newMovesNotation.bind(this);
     this.deferredInstallPrompt = null;
     this.localDatabaseWritePromise = Promise.resolve();
     this.sessionStorageCache = null;
+    this.pendingSessionWrites = [];
+    this.remoteParses = new Set();
     this.practiceStorageHydrated = false;
     this.practiceRecovery = this.parseJsonStorage("practiceSolvesPending", null);
     if (!this.practiceRecovery || !Array.isArray(this.practiceRecovery.solves)) {
@@ -185,7 +170,8 @@ class App extends React.Component {
       sessions: [],
       activeSessionId: null,
       historySessionMenuOpen: false,
-      url_stats: "",
+      sessionMove: null,
+      undoSessionMove: null,
       averages: {
         best: { time: 10000, solve: {} },
         current: "",
@@ -262,6 +248,7 @@ class App extends React.Component {
       drillLastCommEntry: null,
       drillLastCommMoves: [],
       drillPromptStartedAt: null,
+      drillFlowPromptStartedAt: null,
       drillAttemptStartedAt: null,
       drillCurrentRetryCount: 0,
       algReviewPieceType: "edge",
@@ -269,6 +256,10 @@ class App extends React.Component {
       algReviewGroups: [],
       algReviewEntries: null,
       algReviewPeekVisible: false,
+      algReviewPeeked: false,
+      focusedReview: false,
+      focusedMemo: null,
+      focusedTrace: null,
       algReviewAttemptRecords: this.parseJsonStorage("algReviewAttemptRecords", []),
       algReviewProgress: this.parseJsonStorage("algReviewProgress", null),
       algReviewEditorEntry: null,
@@ -278,6 +269,7 @@ class App extends React.Component {
       practiceSolves: this.practiceSolvesCache,
       practiceScrambleType: "edges",
       practiceTab: "solve",
+      practiceScope: "all",
       renderTable: null,
       solves_stats: [],
       timer_focus: null,
@@ -337,6 +329,7 @@ class App extends React.Component {
               SMART_CUBE: false,
               COMMS_UNPARSED: false,
               EDGES_BUFFER: "UF",
+              PARITY_EDGE_PARTNER: "UR",
               CORNER_BUFFER: "UFR",
               CUBE_OREINTATION: "yellow-green",
               SCRAMBLE_TYPE: "3x3",
@@ -368,6 +361,7 @@ class App extends React.Component {
       })
       .finally(() => {
         this.initialStatsFromLocalstorage();
+        if (this.sessionStorageHydrated && this.practiceStorageHydrated) this.recoverUnfinishedResults();
         this.probeRemoteParserAvailability();
         this.syncSessionsWithCloud().catch((error) => {
           console.warn("Cloud sync bootstrapping failed, using local cache", error);
@@ -375,6 +369,7 @@ class App extends React.Component {
       });
   };
   componentWillUnmount = () => {
+    clearTimeout(this.finishTimer);
     const session = this.ganSession;
     this.ganSession = null;
     session?.answerAddress?.(null);
@@ -452,15 +447,17 @@ class App extends React.Component {
     const { closeMenu = true, showNotice = true, fileLabel = "", onProgress = () => {} } = options;
     onProgress("Reading solve history…");
     await waitForBackupStorage(this.localPersistenceReady);
+    await waitForBackupStorage(Promise.all([...this.remoteParses]));
     await waitForBackupStorage(this.localDatabaseWritePromise);
-    const { sessions, activeSessionId } = this.sessionStorageCache || this.ensureSessionStorage({ skipDatabaseMirror: true });
+    const { sessions, activeSessionId } = this.sessionStorageCache || this.ensureSessionStorage();
     const practiceSolves = this.practiceSolvesCache;
     onProgress("Reading algorithm library…");
     const libraryEntries = await waitForBackupStorage(getBackupAlgLibraryEntries());
     onProgress("Preparing backup file…");
     const exportedAt = new Date().toISOString();
     const blob = await createBackupBlob({
-      version: 3,
+      version: 4,
+      drill: drillBackup(this.state.algReviewAttemptRecords, this.state.algReviewProgress),
       exportedAt,
       appLastUpdated: APP_LAST_UPDATED_LABEL,
       activeSessionId,
@@ -507,14 +504,14 @@ class App extends React.Component {
     return "Backup exported.";
   });
 
-  importSolveBackup = (event) => {
+  importSolveBackup = (event, preview = false) => {
     const input = event.target;
     const file = input.files?.[0];
     if (!file) return;
     input.value = "";
     return this.runBackupOperation("Reading backup…", (onProgress) => {
       const workbook = /\.xlsx$/i.test(file.name) || file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-      return workbook ? this.restoreLibraryWorkbook(file, onProgress) : this.restoreBackupFile(file, onProgress);
+      return workbook ? this.restoreLibraryWorkbook(file, onProgress) : this.restoreBackupFile(file, onProgress, preview);
     });
   };
 
@@ -531,13 +528,22 @@ class App extends React.Component {
     if (this.state.activeView === "alg-library") await this.refreshAlgLibraryEntries();
     return `Library restored. ${entries.length} ${entries.length === 1 ? "entry" : "entries"}.`;
   };
-  restoreBackupFile = async (file, onProgress = () => {}) => {
+  restoreBackupFile = async (file, onProgress = () => {}, preview = false) => {
     const backup = await readSolveBackup(file);
-    const { sessions, activeSessionId, practiceSolves, algLibraryEntries, parseSettings } = backup;
+    const { sessions, activeSessionId, practiceSolves, algLibraryEntries, parseSettings, drill } = backup;
+    const count = this.countSessionSolves(sessions);
+    const summary = [`${count} ${count === 1 ? "solve" : "solves"}`];
+    if (practiceSolves !== undefined) summary.push(`${practiceSolves.length} practice ${practiceSolves.length === 1 ? "attempt" : "attempts"}`);
+    if (drill) summary.push(`${drill.attempts.length} drill attempts${drill.progress ? " and a paused review" : ""}`);
+    if (algLibraryEntries.length) summary.push(`${algLibraryEntries.length} ${algLibraryEntries.length === 1 ? "algorithm" : "algorithms"}`);
+    if (preview && !window.confirm(`Replace session history with ${sessions.length} sessions?\n${summary.join(" · ")}\nOnly sections included in the backup will be restored.`)) {
+      return "Restore cancelled.";
+    }
     const preferences = backup.libraryPreferences === undefined ? null : normalizeLibraryPreferences(backup.libraryPreferences);
 
     onProgress("Opening local database…");
-    await waitForBackupStorage(Promise.all([this.localPersistenceReady, this.localDatabaseWritePromise]));
+    await waitForBackupStorage(Promise.all([this.localPersistenceReady, ...this.remoteParses]));
+    await waitForBackupStorage(this.localDatabaseWritePromise);
     // Ignore an earlier cloud fetch while restoring; it may contain the pre-restore history.
     this.restoreGeneration = (this.restoreGeneration || 0) + 1;
     this.restoringLocalBackup = true;
@@ -551,6 +557,7 @@ class App extends React.Component {
     }
 
     // Only publish the new history to the UI and recovery caches after commit.
+    this.clearPendingSessionWrites();
     this.persistSessionStorage(sessions, activeSessionId, { skipDatabaseMirror: true });
     if (practiceSolves !== undefined) {
       this.practiceSolvesCache = practiceSolves;
@@ -558,13 +565,16 @@ class App extends React.Component {
       this.cacheRecentPracticeSolves(practiceSolves);
       this.safeRemoveLocalStorageItem("practiceSolvesPending");
     }
+    const attemptsSaved = !drill || this.safeSetJsonStorage("algReviewAttemptRecords", drill.attempts);
+    const progressSaved = !drill || this.safeSetJsonStorage("algReviewProgress", drill.progress);
     const settingsSaved = !parseSettings || this.safeSetJsonStorage("setting", parseSettings);
     const preferencesSaved = !preferences || writeLibraryPreferences(preferences);
     const reviewsSaved = backup.memoReviews === undefined || writeMemoReviews(normalizeMemoReviews(backup.memoReviews));
     this.setState((state) => ({
       memoDrillRevision: state.memoDrillRevision + 1,
-      sessions, activeSessionId,
+      sessions, activeSessionId, sessionMove: null, undoSessionMove: null,
       ...(practiceSolves !== undefined ? { practiceSolves } : {}),
+      ...(drill && { algReviewAttemptRecords: drill.attempts, algReviewProgress: drill.progress }),
       ...(parseSettings ? { parse_settings: parseSettings } : {}),
       ...(preferences ? {
         algLibraryPieceType: preferences.lastUsed.pieceType,
@@ -580,11 +590,8 @@ class App extends React.Component {
       }
       this.syncSessionsWithCloud(activeSessionId).catch((error) => console.warn("Cloud sync after restore failed", error));
     });
-    const count = this.countSessionSolves(sessions);
-    const summary = [`${count} ${count === 1 ? "solve" : "solves"}`];
-    if (practiceSolves !== undefined) summary.push(`${practiceSolves.length} practice ${practiceSolves.length === 1 ? "attempt" : "attempts"}`);
-    if (algLibraryEntries.length) summary.push(`${algLibraryEntries.length} ${algLibraryEntries.length === 1 ? "algorithm" : "algorithms"}`);
-    const warning = !settingsSaved || !preferencesSaved || !reviewsSaved ? " Some settings could not be saved on this device." : "";
+    const warning = !attemptsSaved || !progressSaved || !settingsSaved || !preferencesSaved || !reviewsSaved
+      ? " Some settings or drills could not be saved to this device. Keep your backup." : "";
     return `Backup restored. ${summary.join(" · ")}.${warning}`;
   };
   reloadUpdatedApp = () => window.location.reload();
@@ -663,6 +670,7 @@ class App extends React.Component {
         id: session && session.id ? session.id : `session-restored-${index}`,
         name: session && session.name ? session.name : `Session ${index + 1}`,
         solves: [],
+        incomplete: true,
         solveCount: solves.length,
         latestSolveDate: latestSolve
           ? latestSolve.date || latestSolve.recorded_at || latestSolve.updatedAt || null
@@ -713,32 +721,70 @@ class App extends React.Component {
     if (!Array.isArray(sessions) || sessions.length === 0) {
       return null;
     }
-    return sessions.find((session) => session.id === activeSessionId) || sessions[0];
+    return sessions.find((session) => session.id === activeSessionId && !session.archived) ||
+      sessions.find((session) => !session.archived) || sessions[0];
   };
 
-  persistLocalDatabaseSnapshot = (sessions, activeSessionId) => {
+  clearPendingSessionWrites = () => {
+    this.pendingSessionWrites = [];
+    this.safeRemoveLocalStorageItem("sessionChangesPending");
+  };
+
+  flushPendingSessionWrites = async () => {
+    if (this.sessionStorageHydrated === false) return false;
+    const pending = this.pendingSessionWrites;
+    if (!pending.length) return true;
+    try {
+      await persistSessionChangesToDatabase(pending);
+      // An edit may have arrived while the database was flushing to IndexedDB.
+      this.pendingSessionWrites = this.pendingSessionWrites.slice(pending.length);
+      if (this.pendingSessionWrites.length) {
+        this.safeSetJsonStorage("sessionChangesPending", this.pendingSessionWrites);
+      } else {
+        this.clearPendingSessionWrites();
+      }
+      return true;
+    } catch (error) {
+      console.warn("Session changes are awaiting a database save", error);
+      const saved = this.safeSetJsonStorage("sessionChangesPending", this.pendingSessionWrites);
+      this.setState({ connectionNotice: saved
+        ? "Session changes are queued in browser storage. JBLD will retry the database save."
+        : "Session changes could not be saved. Export a backup before closing this page." });
+      return false;
+    }
+  };
+
+  persistLocalDatabaseSnapshot = (sessions, activeSessionId, previous) => {
+    const changes = getSessionChanges(previous, sessions, activeSessionId);
+    this.pendingSessionWrites = [...this.pendingSessionWrites, changes];
+    if (!this.safeSetJsonStorage("sessionChangesPending", this.pendingSessionWrites)) {
+      this.setState({ connectionNotice: "Recovery storage is full. Keep JBLD open until the database saves your changes." });
+    }
     this.localDatabaseWritePromise = this.localDatabaseWritePromise
       .catch(() => null)
-      .then(() => persistDatasetToDatabase({ sessions, activeSessionId }))
-      .catch((error) => {
-        console.warn("Failed to persist local PGlite dataset", error);
-      });
-
+      .then(this.flushPendingSessionWrites);
     return this.localDatabaseWritePromise;
   };
 
   bootstrapLocalPersistence = async () => {
+    this.sessionStorageHydrated = false;
+    const recovery = this.parseJsonStorage("sessionChangesPending", []);
+    if (Array.isArray(recovery)) this.pendingSessionWrites = recovery;
     const legacyPracticeSolves = this.practiceSolvesCache;
-    const legacyDataset = this.ensureSessionStorage({ skipDatabaseMirror: true });
-    const dataset = await bootstrapLegacyStorageIntoDatabase({
-      sessions: legacyDataset.sessions,
-      activeSessionId: legacyDataset.activeSessionId,
-    });
-
-    if (dataset && Array.isArray(dataset.sessions) && dataset.sessions.length) {
-      this.persistSessionStorage(dataset.sessions, dataset.activeSessionId, {
-        skipDatabaseMirror: true,
+    const legacyDataset = this.ensureSessionStorage();
+    let dataset;
+    try {
+      const stored = await bootstrapLegacyStorageIntoDatabase({
+        sessions: legacyDataset.sessions,
+        activeSessionId: legacyDataset.activeSessionId,
       });
+      dataset = applySessionChanges(stored, this.pendingSessionWrites);
+      this.sessionStorageHydrated = true;
+      this.persistSessionStorage(dataset.sessions, dataset.activeSessionId, { skipDatabaseMirror: true });
+      await this.flushPendingSessionWrites();
+    } catch (error) {
+      this.setState({ connectionNotice: "Full session history is unavailable. Changes will stay queued until the database reopens." });
+      throw error;
     }
 
     const storedPracticeSolves = await bootstrapPracticeStorageIntoDatabase(legacyPracticeSolves, this.practiceRecovery);
@@ -798,7 +844,8 @@ class App extends React.Component {
       }
 
       solve.comm_stats.forEach((comm, index) => {
-        if (!comm || !["edge", "corner", "parity"].includes(comm.phase) || !comm.parse_text) {
+        const lookup = this.getSolveDetailsCommLookup(comm);
+        if (!lookup) {
           return;
         }
 
@@ -806,8 +853,8 @@ class App extends React.Component {
           id: `${solve.id || solve.date || "solve"}-${comm.comm_index || index}`,
           solveId: solve.id || null,
           solveDate: solve.date || null,
-          pieceType: comm.phase,
-          caseCode: comm.parse_text,
+          pieceType: lookup.pieceType,
+          caseCode: lookup.caseCode,
           algUsed: comm.alg || "",
         });
       });
@@ -825,11 +872,11 @@ class App extends React.Component {
 
     const libraryEntries = await getAlgLibraryEntriesForCases(uniqueCaseRefs);
     const libraryByKey = new Map(
-      libraryEntries.map((entry) => [`${entry.piece_type}:${entry.case_code}`, entry])
+      libraryEntries.map((entry) => [libraryKey({ pieceType: entry.piece_type, caseCode: entry.case_code }), entry])
     );
 
     return recentComms.slice(0, 12).map((comm) => {
-      const matchingEntry = libraryByKey.get(`${comm.pieceType}:${comm.caseCode}`) || null;
+      const matchingEntry = libraryByKey.get(libraryKey(comm)) || null;
       const normalizedUsed = this.normalizeAlgComparisonText(comm.algUsed || "", comm.pieceType);
       const normalizedPreferred = matchingEntry
         ? this.normalizeAlgComparisonText(matchingEntry.alg || "", matchingEntry.piece_type)
@@ -1554,7 +1601,9 @@ class App extends React.Component {
 
     try {
       const entries = getBundledAlgLibraryEntries();
-      await replaceBundledAlgLibraryEntries(entries);
+      await replaceBundledAlgLibraryEntries(entries, {
+        previousEntries: savedSeedVersion === "2026-06-19-v5" ? getPreviousBundledAlgLibraryEntries() : [],
+      });
       await setLocalAppMetaValue("alg_library_seed_version", BUNDLED_ALG_LIBRARY_VERSION);
       const nextSummary = await this.refreshAlgLibrarySummary();
       if (!silent) {
@@ -1582,14 +1631,17 @@ class App extends React.Component {
     const resolvedActiveSessionId = activeSession ? activeSession.id : activeSessionId;
     const solves = activeSession && Array.isArray(activeSession.solves) ? activeSession.solves : [];
 
+    const previous = this.sessionStorageCache;
     this.sessionStorageCache = {
       sessions: Array.isArray(sessions) ? sessions : [],
       activeSessionId: resolvedActiveSessionId || null,
     };
 
     if (!skipDatabaseMirror) {
-      this.persistLocalDatabaseSnapshot(sessions, resolvedActiveSessionId);
+      this.persistLocalDatabaseSnapshot(sessions, resolvedActiveSessionId, previous);
     }
+    // Never replace the last good recovery copy with an unhydrated summary.
+    if (this.sessionStorageHydrated === false) return;
 
     const totalSolveCount = this.countSessionSolves(sessions);
     let compactLocalStorage = totalSolveCount > FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT;
@@ -1639,16 +1691,14 @@ class App extends React.Component {
       "session compaction marker"
     );
   };
-  ensureSessionStorage = (options = {}) => {
-    // Reading history must not queue an older database snapshot ahead of edits.
-    const { skipDatabaseMirror = true } = options;
-    const cachedStorage = this.sessionStorageCache;
-    const hasCachedSessions =
-      cachedStorage && Array.isArray(cachedStorage.sessions) && cachedStorage.sessions.length > 0;
-    let sessions = hasCachedSessions ? cachedStorage.sessions : this.parseJsonStorage("sessions", []);
-    let activeSessionId = hasCachedSessions
-      ? cachedStorage.activeSessionId
-      : this.parseJsonStorage("activeSessionId", null);
+  ensureSessionStorage = () => {
+    // A read must never persist data or replace the last good recovery copy.
+    const cached = this.sessionStorageCache;
+    if (cached?.sessions?.length) {
+      return { ...cached, activeSession: this.getActiveSessionFromList(cached.sessions, cached.activeSessionId) };
+    }
+    let sessions = this.parseJsonStorage("sessions", []);
+    let activeSessionId = this.parseJsonStorage("activeSessionId", null);
 
     if (!Array.isArray(sessions)) {
       sessions = [];
@@ -1657,6 +1707,7 @@ class App extends React.Component {
     sessions = sessions
       .filter(Boolean)
       .map((session, index) => ({
+        ...session,
         id: session.id || `session-restored-${index}`,
         name: session.name || `Session ${index + 1}`,
         createdAt: session.createdAt || Date.now(),
@@ -1677,9 +1728,7 @@ class App extends React.Component {
     const activeSession = this.getActiveSessionFromList(sessions, activeSessionId);
     const resolvedActiveSessionId = activeSession ? activeSession.id : sessions[0].id;
 
-    this.persistSessionStorage(sessions, resolvedActiveSessionId, {
-      skipDatabaseMirror,
-    });
+    this.sessionStorageCache = { sessions, activeSessionId: resolvedActiveSessionId };
 
     return {
       sessions,
@@ -1729,54 +1778,10 @@ class App extends React.Component {
     return data;
   };
 
-  mergeSessions = (localSessions, cloudSessions) => {
-    const bySessionId = new Map();
-
-    [...(Array.isArray(localSessions) ? localSessions : []), ...(Array.isArray(cloudSessions) ? cloudSessions : [])].forEach(
-      (session) => {
-        if (!session || !session.id) {
-          return;
-        }
-
-        const existing = bySessionId.get(session.id);
-        const solvesById = new Map();
-
-        [...(existing && Array.isArray(existing.solves) ? existing.solves : []), ...(Array.isArray(session.solves) ? session.solves : [])].forEach(
-          (solve) => {
-            if (!solve) {
-              return;
-            }
-
-            const solveId = solve.id || this.buildSolveId();
-            const current = solvesById.get(solveId);
-            const currentUpdated = current ? current.updatedAt || current.date || 0 : 0;
-            const nextUpdated = solve.updatedAt || solve.date || 0;
-
-            if (!current || nextUpdated >= currentUpdated) {
-              solvesById.set(solveId, { ...solve, id: solveId });
-            }
-          }
-        );
-
-        const existingUpdated = existing ? existing.updatedAt || existing.createdAt || 0 : 0;
-        const nextUpdated = session.updatedAt || session.createdAt || 0;
-        const baseSession = !existing || nextUpdated >= existingUpdated ? session : existing;
-
-        bySessionId.set(session.id, {
-          ...baseSession,
-          solves: [...solvesById.values()].sort((a, b) => (a.date || 0) - (b.date || 0)),
-          createdAt:
-            (existing && existing.createdAt) || session.createdAt || Date.now(),
-          updatedAt: Math.max(existingUpdated, nextUpdated) || Date.now(),
-        });
-      }
-    );
-
-    return [...bySessionId.values()].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-  };
+  mergeSessions = mergeRemoteSessions;
 
   syncSessionsWithCloud = async (preferredActiveSessionId = null) => {
-    if (this.restoringLocalBackup || !this.hasCloudSync() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+    if (this.restoringLocalBackup || this.sessionStorageHydrated === false || !this.hasCloudSync() || (typeof navigator !== "undefined" && !navigator.onLine)) {
       return;
     }
 
@@ -1833,6 +1838,7 @@ class App extends React.Component {
   };
 
   applyServerSessions = (serverSessions, preferredActiveSessionId = null) => {
+    if (this.sessionStorageHydrated === false) return;
     const normalizedSessions = Array.isArray(serverSessions)
       ? serverSessions.map(this.normalizeServerSession)
       : [];
@@ -1841,18 +1847,15 @@ class App extends React.Component {
       return;
     }
 
-    const preferredId =
-      preferredActiveSessionId ||
-      this.state.activeSessionId ||
-      normalizedSessions[0].id;
-
-    const activeSession =
-      normalizedSessions.find((session) => session.id === preferredId) || normalizedSessions[0];
-
-    this.persistSessionStorage(normalizedSessions, activeSession.id);
+    const local = this.ensureSessionStorage();
+    const sessions = mergeRemoteSessions(local.sessions, normalizedSessions, { server: true });
+    const preferredId = preferredActiveSessionId ?? local.activeSessionId;
+    const activeSession = sessions.find((session) => !session.archived && String(session.id) === String(preferredId))
+      || this.getActiveSessionFromList(sessions, normalizedSessions[0].id);
+    this.persistSessionStorage(sessions, activeSession.id);
     this.setState(
       {
-        sessions: normalizedSessions,
+        sessions,
         activeSessionId: activeSession.id,
       },
       this.initialStatsFromLocalstorage
@@ -1866,7 +1869,7 @@ class App extends React.Component {
       return;
     }
 
-    if (this.state.remoteParserAvailable === false) {
+    if (this.state.remoteParserAvailable !== true) {
       return;
     }
     const userId = this.state.parse_settings && this.state.parse_settings.ID;
@@ -1898,7 +1901,7 @@ class App extends React.Component {
       return fetchSupabaseSolveById(userId, solveId);
     }
 
-    if (this.state.remoteParserAvailable === false) {
+    if (this.state.remoteParserAvailable !== true) {
       return null;
     }
     if (!userId || !solveId) {
@@ -1913,6 +1916,7 @@ class App extends React.Component {
   };
 
   openSolveDetails = (solve) => {
+    const fetchDetails = Boolean(solve?.id && !solve.practice_type && !solve.manualResult);
     const existingReason = solve && typeof solve.dnf_reason === "string" ? solve.dnf_reason.trim() : "";
     let category = "";
     let stage = "";
@@ -1930,11 +1934,11 @@ class App extends React.Component {
       category = "Forgot Memo";
     }
     this.solveCommEditorDraftBuffer = null;
-    const emptyCycleBreakOverrides = { edges: [], corners: [] };
+    const savedOverrides = solve?.recommendationOverrides || { edges: [], corners: [] };
     this.setState({
       showLastSolveDetails: true,
       historySessionMenuOpen: false,
-      loadingSolveDetails: Boolean(solve && solve.id),
+      loadingSolveDetails: fetchDetails,
       loadingSolveDetailsCommLibrary: false,
       selectedSolveDetails: solve || null,
       solveDetailsDnfCategory: category,
@@ -1946,22 +1950,23 @@ class App extends React.Component {
       solveRecommendationLoading: Boolean(solve && solve.scramble),
       solveRecommendation: null,
       solveRecommendationError: null,
-      solveRecommendationCycleBreakOverrides: emptyCycleBreakOverrides,
+      recommendationUseCurrent: false,
+      solveRecommendationCycleBreakOverrides: savedOverrides,
       parsed_solve_txt: (solve && solve.txt_solve) || "No parsed solve text available yet.",
     });
 
     this.loadSolveDetailsCommLibrary(solve);
-    this.scheduleSolveRecommendation(solve, emptyCycleBreakOverrides);
+    this.scheduleSolveRecommendation(solve, savedOverrides, false);
 
-    if (!solve || !solve.id) {
-      return;
-    }
+    if (!fetchDetails) return;
 
     this.fetchSolveDetails(solve.id)
-      .then((detailedSolve) => {
-        if (!detailedSolve) {
-          return;
-        }
+      .then((response) => {
+        const current = this.state.selectedSolveDetails;
+        if (!this.isSameSolveRecord(solve, current)) return;
+        // Result edits made while this request was pending also take priority.
+        const detailedSolve = mergeRemoteSolve(current, response);
+        if (detailedSolve === current) return this.setState({ loadingSolveDetails: false });
 
         this.setState({
           selectedSolveDetails: detailedSolve,
@@ -1976,13 +1981,14 @@ class App extends React.Component {
       })
       .catch((error) => {
         console.warn("Failed to load solve details from server", error);
-        this.setState({ loadingSolveDetails: false });
+        if (this.isSameSolveRecord(solve, this.state.selectedSolveDetails)) this.setState({ loadingSolveDetails: false });
       });
   };
 
   scheduleSolveRecommendation = (
     solve,
-    cycleBreakOverrides = this.state.solveRecommendationCycleBreakOverrides
+    cycleBreakOverrides = this.state.solveRecommendationCycleBreakOverrides,
+    useCurrent = this.state.recommendationUseCurrent
   ) => {
     const requestId = this.solveRecommendationRequestId + 1;
     this.solveRecommendationRequestId = requestId;
@@ -1996,7 +2002,9 @@ class App extends React.Component {
       return;
     }
 
-    const parseSettings = { ...this.state.parse_settings };
+    const parseSettings = { ...(!useCurrent && solve.recordingContext?.settings
+      ? solve.recordingContext.settings : this.state.parse_settings) };
+    const input = useCurrent ? { ...solve, cube_orientation: parseSettings.CUBE_OREINTATION } : solve;
     this.setState({
       solveRecommendationLoading: true,
       solveRecommendationError: null,
@@ -2005,7 +2013,7 @@ class App extends React.Component {
     const schedule = typeof window !== "undefined" && window.setTimeout ? window.setTimeout : setTimeout;
     schedule(() => {
       try {
-        const recommendation = buildRecommendedSolve(solve, parseSettings, {
+        const recommendation = buildRecommendedSolve(input, parseSettings, {
           cycleBreakOverrides,
         });
         if (requestId !== this.solveRecommendationRequestId) {
@@ -2030,6 +2038,14 @@ class App extends React.Component {
     }, 0);
   };
 
+  changeRecommendationSettings = (event) => {
+    const useCurrent = event.target.checked;
+    const solve = this.state.selectedSolveDetails;
+    const overrides = (!useCurrent && solve.recommendationOverrides) || { edges: [], corners: [] };
+    this.setState({ recommendationUseCurrent: useCurrent, solveRecommendationCycleBreakOverrides: overrides },
+      () => this.scheduleSolveRecommendation(solve, overrides));
+  };
+
   handleSolveRecommendationCycleBreakChange = (pieceType, cycleBreakIndex, sticker) => {
     if (!["edges", "corners"].includes(pieceType) || !Number.isInteger(cycleBreakIndex)) {
       return;
@@ -2049,6 +2065,9 @@ class App extends React.Component {
       [pieceType]: nextTypeOverrides.slice(0, cycleBreakIndex + 1),
     };
 
+    if (!this.state.recommendationUseCurrent && this.state.selectedSolveDetails?.recordingContext) {
+      this.updateCurrentSolveRecord((solve) => ({ ...solve, recommendationOverrides: nextOverrides, updatedAt: Date.now() }));
+    }
     this.setState(
       { solveRecommendationCycleBreakOverrides: nextOverrides },
       () => this.scheduleSolveRecommendation(this.state.selectedSolveDetails, nextOverrides)
@@ -2060,7 +2079,7 @@ class App extends React.Component {
       return this.buildSessionRecord(name);
     }
 
-    if (this.state.remoteParserAvailable === false) {
+    if (this.state.remoteParserAvailable !== true) {
       return null;
     }
     const payload = {
@@ -2079,6 +2098,13 @@ class App extends React.Component {
   };
 
   setSmartCubeConnection = ({ connected, cube = null, connectionNotice = null, resetMoves = connected, cubeScanAvailable = false }) => {
+    if (this.attempt) {
+      this.attempt.warnings.push(connected ? "The cube reconnected during this attempt." : "The cube disconnected during this attempt.");
+      resetMoves = false;
+    } else if (resetMoves) {
+      this.recordingEvents = [];
+      this.baseline = null;
+    }
     this.updateParseSettings({ SMART_CUBE: connected });
     this.setState({
       cube,
@@ -2092,10 +2118,11 @@ class App extends React.Component {
     });
   };
 
-  updateActiveSessionSolves = (updater) => {
+  updateActiveSessionSolves = (updater, sessionId) => {
     const { sessions, activeSessionId } = this.ensureSessionStorage();
+    const targetId = sessionId ?? activeSessionId;
     const nextSessions = sessions.map((session) => {
-      if (session.id !== activeSessionId) {
+      if (String(session.id) !== String(targetId)) {
         return session;
       }
 
@@ -2130,53 +2157,62 @@ class App extends React.Component {
     );
   };
 
-  startNewSession = () => {
-    const { sessions } = this.ensureSessionStorage();
-    const nextSessionName = `Session ${sessions.length + 1}`;
+  editSession = (sessionId, updates) => {
+    const current = this.ensureSessionStorage();
+    const sessions = current.sessions.map((session) => session.id === sessionId
+      ? { ...session, ...updates, updatedAt: Date.now() } : session);
+    if (!sessions.some((session) => !session.archived)) return;
+    const activeSessionId = this.getActiveSessionFromList(sessions, current.activeSessionId).id;
+    this.persistSessionStorage(sessions, activeSessionId);
+    this.setState({ sessions, activeSessionId }, this.initialStatsFromLocalstorage);
+  };
 
-    this.createSessionOnServer(nextSessionName)
-      .then((serverSession) => {
-        if (!serverSession) {
-          throw new Error("Session API returned no session");
-        }
+  moveSessionSolve = (solveId, from, to, undo = false) => {
+    const current = this.ensureSessionStorage();
+    const source = current.sessions.find((session) => session.id === from);
+    const target = current.sessions.find((session) => session.id === to);
+    const record = source?.solves.find((solve) => solve.id === solveId);
+    if (!record || !target || from === to || target.solves.some((solve) => solve.id === solveId)) {
+      this.setState({ sessionMove: null, undoSessionMove: null, connectionNotice: "This solve is no longer available to move." });
+      return;
+    }
+    // Keep the recording, timestamps, penalties and analysis intact. Undo
+    // moves the latest version so any intervening result edit survives.
+    const now = Date.now();
+    const sessions = current.sessions.map((session) => {
+      if (session === source) return { ...session, updatedAt: now, solves: session.solves.filter((solve) => solve !== record) };
+      if (session === target) {
+        const solves = [...session.solves, record].sort((a, b) => a.date - b.date);
+        return { ...session, updatedAt: now, solves };
+      }
+      return session;
+    });
+    this.persistSessionStorage(sessions, current.activeSessionId);
+    this.setState({
+      sessions, sessionMove: null,
+      undoSessionMove: undo ? null : { solveId, from: to, to: from, name: target.name },
+    }, this.initialStatsFromLocalstorage);
+  };
 
-        const nextSessions = [...sessions, serverSession];
-        this.persistSessionStorage(nextSessions, serverSession.id);
-        this.setState(
-          {
-            activeView: "solve",
-            sessions: nextSessions,
-            activeSessionId: serverSession.id,
-          },
-          () => {
-            this.initialStatsFromLocalstorage();
-            this.handle_scramble();
-            if (this.hasCloudSync()) {
-              this.syncSessionsWithCloud(serverSession.id).catch((error) => {
-                console.warn("Cloud sync after session creation failed", error);
-              });
-            }
-          }
-        );
-      })
-      .catch((error) => {
-        console.warn("Falling back to local-only session creation", error);
-        const nextSession = this.buildSessionRecord(nextSessionName);
-        const nextSessions = [...sessions, nextSession];
-
-        this.persistSessionStorage(nextSessions, nextSession.id);
-        this.setState(
-          {
-            activeView: "solve",
-            sessions: nextSessions,
-            activeSessionId: nextSession.id,
-          },
-          () => {
-            this.initialStatsFromLocalstorage();
-            this.handle_scramble();
-          }
-        );
-      });
+  startNewSession = async () => {
+    const name = `Session ${this.ensureSessionStorage().sessions.length + 1}`;
+    let created;
+    try {
+      created = await this.createSessionOnServer(name);
+    } catch (error) {
+      console.warn("Falling back to local-only session creation", error);
+    }
+    const session = created || this.buildSessionRecord(name);
+    // Re-read after the request. Startup or another solve may have finished.
+    const sessions = [...this.ensureSessionStorage().sessions, session];
+    this.persistSessionStorage(sessions, session.id);
+    this.setState({ activeView: "solve", sessions, activeSessionId: session.id }, () => {
+      this.initialStatsFromLocalstorage();
+      this.handle_scramble();
+      if (this.hasCloudSync()) {
+        this.syncSessionsWithCloud(session.id).catch((error) => console.warn("Cloud sync after session creation failed", error));
+      }
+    });
   };
 
   getSessionSummary = (session) => {
@@ -2232,7 +2268,7 @@ class App extends React.Component {
     );
 
     return [
-      `Unparsed solve ${totalTime}(${memoTime},${execTime})`,
+      setting.MEMO === null ? `Unparsed solve ${totalTime}` : `Unparsed solve ${totalTime}(${memoTime},${execTime})`,
       parseError ? `Parse error: ${parseError}` : "Solve saved without parsed reconstruction.",
       `Scramble: ${setting.SCRAMBLE || ""}`,
       `Solve: ${setting.SOLVE || ""}`,
@@ -3411,8 +3447,7 @@ class App extends React.Component {
     return Math.max(endOffset - startOffset, 0);
   };
 
-  getCommTimingSeconds = (solve, comm, previousEndIndex = 0) => {
-    const offsets = this.getTimedMoveOffsets(solve);
+  getCommTimingSeconds = (solve, comm, previousEndIndex = 0, offsets = this.getTimedMoveOffsets(solve)) => {
     const boundary = this.getCommBoundary(comm, previousEndIndex + 1);
     const providedRecog =
       comm && comm.recog_time !== null && comm.recog_time !== undefined && Number.isFinite(Number(comm.recog_time))
@@ -3454,11 +3489,12 @@ class App extends React.Component {
     }
 
     const timingSolve = { move_timeline: Array.isArray(moveTimeline) ? moveTimeline : [] };
+    const offsets = this.getTimedMoveOffsets(timingSolve);
     let previousEndIndex = 0;
 
     return commStats.map((comm) => {
       const boundary = this.getCommBoundary(comm, previousEndIndex + 1);
-      const timing = this.getCommTimingSeconds(timingSolve, comm, previousEndIndex);
+      const timing = this.getCommTimingSeconds(timingSolve, comm, previousEndIndex, offsets);
 
       if (boundary.end !== null) {
         previousEndIndex = boundary.end;
@@ -3984,6 +4020,7 @@ class App extends React.Component {
       ...solve,
       DNF: isDnfValue(solve.DNF) || Boolean(reason),
       dnf_reason: reason,
+      dnf_confirmation: reason === solve.dnf_reason ? solve.dnf_confirmation : null,
     }));
   };
 
@@ -3997,6 +4034,7 @@ class App extends React.Component {
         this.updateCurrentSolveRecord((solve) => ({
           ...solve,
           dnf_reason: "",
+          dnf_confirmation: null,
         }));
       }
     );
@@ -4030,16 +4068,18 @@ class App extends React.Component {
     );
   };
 
-  openSolveResultEditor = (solve) => {
+  openSolveResultEditor = (solve, suggestion = null) => {
     const reason = typeof solve.dnf_reason === "string" ? solve.dnf_reason : "";
+    const draft = !reason && getSolveResult(solve) === "dnf" ? suggestion : null;
     const { category, stage } = parseDnfReason(reason);
     const customReason = formatDnfReason(category, stage).toLowerCase() === reason.toLowerCase() ? "" : reason;
     this.setState({
       solveResultEditor: {
         solve,
         result: getSolveResult(solve),
-        category: customReason || category,
-        stage: customReason ? "" : stage,
+        category: customReason || category || draft?.category || "",
+        stage: customReason ? "" : stage || draft?.stage || "",
+        suggestion: draft,
         customReason,
       },
     });
@@ -4052,15 +4092,42 @@ class App extends React.Component {
   saveSolveResultEditor = async (event) => {
     event.preventDefault();
     const editor = this.state.solveResultEditor;
-    if (!editor || this.state.solveResultSaving) return;
+    if (!editor?.result || this.state.solveResultSaving) return;
     this.setState({ solveResultSaving: true });
-    await this.updateSolveRecord(editor.solve, (solve) => {
+    const saveResult = (solve) => {
       const result = getSolveResult(solve) === editor.result ? solve : applySolveResult(solve, editor.result);
       const reason = formatDnfReason(editor.category, editor.stage) || editor.category;
-      return { ...result, dnf_reason: editor.result === "dnf" ? reason : "", updatedAt: Date.now() };
-    });
-    await this.localDatabaseWritePromise;
-    this.setState({ solveResultEditor: null, solveResultSaving: false });
+      const dnfReason = editor.result === "dnf" ? reason : "";
+      const confirmation = editor.result === "dnf" && editor.category === editor.suggestion?.category &&
+        (!editor.suggestion?.stage || editor.stage === editor.suggestion.stage)
+        ? editor.suggestion?.confirmation : null;
+      return {
+        ...result, dnf_reason: dnfReason,
+        dnf_confirmation: confirmation || (dnfReason && dnfReason === solve.dnf_reason ? solve.dnf_confirmation : null),
+        updatedAt: Date.now(),
+      };
+    };
+    try {
+      if (editor.newAttempt) {
+        const setting = editor.newAttempt;
+        const solve = saveResult(editor.solve);
+        if (setting.PRACTICE_TYPE) {
+          this.persistPracticeSolves([...this.practiceSolvesCache, {
+            ...solve, practice_type: setting.PRACTICE_TYPE, practice_label: this.getPracticeLabel(setting.PRACTICE_TYPE),
+          }]);
+        } else {
+          this.updateActiveSessionSolves((solves) => [...solves, solve], setting.LOCAL_SESSION_ID);
+        }
+        this.markAlgLibraryCommsSeen(solve.comm_stats, solve.date);
+      } else {
+        await this.updateSolveRecord(editor.solve, saveResult);
+      }
+      await this.localDatabaseWritePromise;
+      if (editor.newAttempt) this.safeRemoveLocalStorageItem("pendingResult");
+      this.setState({ solveResultEditor: null });
+    } finally {
+      this.setState({ solveResultSaving: false });
+    }
   };
 
   copySelectedSolveScramble = async () => {
@@ -4074,7 +4141,7 @@ class App extends React.Component {
     }
   };
 
-  renderHistorySolve = (solve, pool = []) => {
+  renderHistorySolve = (solve, pool = [], canMove = false) => {
     const dnf = isDnfValue(solve.DNF);
     const plusTwo = Number(solve.result_penalty) === 2;
     const rank = this.getSolveRankInSession(solve, pool);
@@ -4096,6 +4163,13 @@ class App extends React.Component {
           <span className="history_split_times">{memo}<span className="history_split_bar"> | </span>{exec}</span>
           <time>{date}</time>
         </button>
+        {canMove && solve.id && (
+          <button type="button" className="history_move" aria-label={`Move solve ${label} to another session`}
+            title="Move to another session" aria-haspopup="dialog"
+            onClick={() => this.setState({ sessionMove: { from: this.state.activeSessionId, solveId: solve.id, label, date } })}>
+            Move
+          </button>
+        )}
       </article>
     );
   };
@@ -4356,8 +4430,25 @@ class App extends React.Component {
       .sort((left, right) => right.lastSeenAgeDays - left.lastSeenAgeDays)
       .slice(0, limit);
 
+  recordTraceReads = (reads) => {
+    const now = Date.now();
+    const added = reads.map((read, index) => ({
+      ...read, id: `trace-${now}-${index}-${Math.random().toString(36).slice(2, 7)}`,
+      completedAt: new Date(now).toISOString(),
+    }));
+    this.setState((state) => ({
+      algReviewAttemptRecords: this.persistAlgReviewAttemptRecords([
+        ...(Array.isArray(state.algReviewAttemptRecords) ? state.algReviewAttemptRecords : []), ...added,
+      ]),
+    }));
+  };
+
   persistAlgReviewAttemptRecords = (records = []) => {
-    const nextRecords = Array.isArray(records) ? records.slice(-1000) : [];
+    // Trace produces one record per sticker. Keep the existing 1,000 algorithm
+    // attempts independently so a few full trace sessions cannot push them out.
+    let stickers = 0, algorithms = 0;
+    const nextRecords = Array.isArray(records) ? [...records].reverse().filter((r) =>
+      r?.mode === "trace" ? ++stickers <= 1000 : ++algorithms <= 1000).reverse() : [];
     this.safeSetJsonStorage("algReviewAttemptRecords", nextRecords, "alg review attempts");
     return nextRecords;
   };
@@ -4382,10 +4473,13 @@ class App extends React.Component {
       reviewEntries: this.state.drillReviewEntries,
       lastCommEntry: this.state.drillLastCommEntry,
       lastCommMoves: this.state.drillLastCommMoves,
-      attemptRecords: this.state.algReviewAttemptRecords,
+      retryCount: this.state.drillCurrentRetryCount,
+      peeked: Boolean(this.state.algReviewPeeked),
       ...extra,
     };
-    this.safeSetJsonStorage("algReviewProgress", progress, "alg review progress");
+    if (!this.safeSetJsonStorage("algReviewProgress", progress, "alg review progress")) {
+      this.setState({ connectionNotice: "The paused queue is only in memory. Export a backup before closing JBLD." });
+    }
     this.setState({ algReviewProgress: progress });
     return progress;
   };
@@ -4420,6 +4514,10 @@ class App extends React.Component {
     } catch (error) {
       console.warn("Failed to refresh Alg Review progress entries", error);
     }
+    if (progress.queue.some((entry) => !entry?.alg)) {
+      this.setState({ drillLoading: false, drillStatusMessage: "Some paused cases are missing. Check your library and resume again." });
+      return;
+    }
     const processedMoveCount = this.setDrillProcessedMoveCursor();
     const pieceType = progress.pieceType || "edge";
     const savedSelection = progress.targetSelection;
@@ -4444,22 +4542,23 @@ class App extends React.Component {
       drillExecutionStartIndex: null,
       drillProcessedMoveCount: processedMoveCount,
       drillStatusMessage: "Resumed",
+      focusedReview: false,
+      algReviewPeeked: Boolean(progress.peeked),
       drillCompletedCount: Number(progress.completedCount) || 0,
       drillSkippedCount: Number(progress.skippedCount) || 0,
       drillReviewEntries: Array.isArray(progress.reviewEntries) ? progress.reviewEntries : [],
-      algReviewAttemptRecords: Array.isArray(progress.attemptRecords) ? progress.attemptRecords : this.state.algReviewAttemptRecords,
       drillCurrentMoves: [],
       drillLastCommEntry: progress.lastCommEntry || null,
       drillLastCommMoves: Array.isArray(progress.lastCommMoves) ? progress.lastCommMoves : [],
       algReviewPeekVisible: false,
       drillPromptStartedAt: Date.now(),
       drillAttemptStartedAt: null,
-      drillCurrentRetryCount: 0,
+      drillCurrentRetryCount: Number(progress.retryCount) || 0,
     }));
   };
 
   setDrillMode = (drillMode) => {
-    this.setState({ drillMode, algReviewPeekVisible: false, drillStatusMessage: "", drillCurrentMoves: [] });
+    this.setState({ drillMode, focusedMemo: null, focusedTrace: null, algReviewPeekVisible: false, drillStatusMessage: "", drillCurrentMoves: [] });
   };
 
   getDrillFlowPieceType = () => this.state.drillPieceTypes?.[0] || "corner";
@@ -4704,7 +4803,7 @@ class App extends React.Component {
       return [...signatures];
     }
 
-    ALG_REVIEW_ROTATION_SEQUENCES.forEach((rotationSequence) => {
+    orientationRotationSequences.forEach((rotationSequence) => {
       if (!rotationSequence) {
         return;
       }
@@ -4865,6 +4964,7 @@ class App extends React.Component {
     const promptStartedAt = Number(options.promptStartedAt) || this.state.drillPromptStartedAt || startedAt;
     const recogTime = Math.max((startedAt - promptStartedAt) / 1000, 0);
     const execTime = Math.max((now - startedAt) / 1000, 0);
+    const flow = this.state.drillMode === "memo-flow";
     return {
       id: `alg-review-${now}-${Math.random().toString(36).slice(2, 7)}`,
       entryId: this.getAlgReviewEntryKey(entry),
@@ -4874,12 +4974,18 @@ class App extends React.Component {
       category: entry && entry.category ? entry.category : "Unsorted",
       description: entry && entry.description ? entry.description : "",
       libraryAlg: this.getAlgReviewTargetAlgText(entry),
+      mode: this.state.drillMode,
+      peeked: Boolean(this.state.algReviewPeeked),
       performedAlg: options.performedAlg || "",
       lastSeenAt: entry && entry.last_seen_at ? entry.last_seen_at : null,
       matched: options.matched !== false,
       skipped: Boolean(options.skipped),
       retries: Number(options.retries) || 0,
-      recogTime: options.skipped ? null : recogTime,
+      recogTime: options.skipped || flow ? null : recogTime,
+      ...(flow && {
+        flowDisplay: this.state.drillDisplayMode,
+        promptLeadTime: options.skipped ? null : recogTime,
+      }),
       execTime: options.skipped ? null : execTime,
       completedAt: new Date(now).toISOString(),
     };
@@ -5042,6 +5148,7 @@ class App extends React.Component {
         drillLastCommEntry: null,
         drillLastCommMoves: [],
         drillStatusMessage: previousEntry ? `Back to ${this.buildAlgReviewPromptText(previousEntry)}` : "",
+        algReviewPeeked: false,
         algReviewPeekVisible: false,
         drillPromptStartedAt: Date.now(),
         drillAttemptStartedAt: null,
@@ -5051,7 +5158,7 @@ class App extends React.Component {
   };
 
   toggleAlgReviewPeek = () => {
-    this.setState((currentState) => ({ algReviewPeekVisible: !currentState.algReviewPeekVisible }));
+    this.setState((currentState) => ({ algReviewPeekVisible: !currentState.algReviewPeekVisible, algReviewPeeked: true }));
   };
 
   openAlgReviewEditor = (entry) => {
@@ -5389,12 +5496,13 @@ class App extends React.Component {
           drillStatusMessage: nextEntry ? `Finished ${this.buildAlgReviewPromptText(executingEntry)}` : "Done",
           drillSessionActive: Boolean(nextEntry),
           drillPromptStartedAt: Date.now(),
+          algReviewPeeked: false,
           algReviewPeekVisible: false,
           drillLastCommMoves: currentMoves,
         });
         this.resetAlgReviewAttemptCube();
 
-        if (!nextEntry) {
+        if (!nextEntry && !this.state.focusedReview) {
           this.safeRemoveLocalStorageItem("algReviewProgress");
           nextState.algReviewProgress = null;
         }
@@ -5427,6 +5535,8 @@ class App extends React.Component {
         drillCurrentEntry: currentEntry,
         drillNextEntry: nextEntry,
         drillAttemptStartedAt: Date.now(),
+        // In Next mode the following prompt is shown while these moves run.
+        drillFlowPromptStartedAt: this.state.drillPromptStartedAt,
         drillPromptStartedAt: Date.now(),
         drillStatusMessage: `Executing ${this.buildDrillPromptText(executingEntry)}`,
       });
@@ -5441,16 +5551,19 @@ class App extends React.Component {
       const completedAt = Date.now();
       const record = this.buildDrillAttemptRecord(executingEntry, {
         matched,
+        retries: this.state.drillCurrentRetryCount,
         performedAlg: this.formatReconstructionAlg(completedComm) || (completedComm && completedComm.alg) || "",
-        promptStartedAt: this.state.drillPromptStartedAt,
-        startedAt: this.state.drillAttemptStartedAt || completedAt,
+        promptStartedAt: nextState.drillFlowPromptStartedAt || this.state.drillFlowPromptStartedAt,
+        startedAt: nextState.drillAttemptStartedAt || this.state.drillAttemptStartedAt || completedAt,
       });
       const nextAttemptRecords = this.persistAlgReviewAttemptRecords([
         ...(Array.isArray(this.state.algReviewAttemptRecords) ? this.state.algReviewAttemptRecords : []),
         record,
       ]);
       this.markAlgLibraryCommsSeen([completedComm], Date.now());
+      if (this.state.drillDisplayMode === "current") nextState.drillPromptStartedAt = completedAt;
       Object.assign(nextState, {
+        drillFlowPromptStartedAt: null,
         drillExecutingEntry: null,
         drillExecutionStartIndex: null,
         drillAttemptStartedAt: null,
@@ -5469,6 +5582,61 @@ class App extends React.Component {
 
     this.setState(nextState);
   };
+  startFocusedPractice = async (suggestions, mode, scope) => {
+    if (mode === "trace") {
+      this.setState({ activeView: "drill", drillTab: "setup", drillMode: "trace", focusedTrace: suggestions[0] });
+      return;
+    }
+    const { activeView, selectedSolveDetails, activeSessionId, practiceTab, practiceScope } = this.state;
+    const entries = await this.loadAllLibraryEntries();
+    if (this.state.activeView !== activeView || this.state.selectedSolveDetails !== selectedSolveDetails ||
+        this.state.activeSessionId !== activeSessionId || this.state.practiceTab !== practiceTab ||
+        this.state.practiceScope !== practiceScope || this.state.drillSessionActive) {
+      throw new Error("Practice selection changed. Choose a case again.");
+    }
+    const navigation = { activeView: "drill", drillTab: "setup" };
+    if (mode === "memo") {
+      const entry = entries.find((row) => row.piece_type === suggestions[0].pieceType &&
+        row.case_code === suggestions[0].caseCode && row.memo_word?.trim());
+      if (!entry) throw new Error("Save a memo word for this case in Alg Library first.");
+      if (selectedSolveDetails) this.closeSolveDetailsModal();
+      this.setState({ ...navigation, drillMode: "memo", focusedMemo: entry });
+      return;
+    }
+    const queue = focusedQueue(entries, suggestions, { block: mode === "block", scope });
+    if (!queue.length) throw new Error("No matching saved algorithm. Check the case and letter scheme in Alg Library.");
+    if (selectedSolveDetails) this.closeSolveDetailsModal();
+    this.resetAlgReviewAttemptCube();
+    this.setState({
+      ...navigation, ...this.drillQueueState(queue),
+      drillMode: "alg-review", focusedReview: true, focusedMemo: null,
+    });
+  };
+
+  drillQueueState = (queue) => ({
+    drillLoading: false,
+    drillSessionActive: Boolean(queue.length),
+    drillQueue: queue,
+    drillCurrentIndex: 0,
+    drillCurrentEntry: queue[0] || null,
+    drillNextEntry: queue[1] || null,
+    drillExecutingEntry: null,
+    drillExecutionStartIndex: null,
+    drillProcessedMoveCount: this.setDrillProcessedMoveCursor(),
+    drillStatusMessage: queue.length ? "Ready" : "No algs found for this set",
+    drillCompletedCount: 0,
+    drillSkippedCount: 0,
+    drillReviewEntries: [],
+    drillPromptStartedAt: Date.now(),
+    drillAttemptStartedAt: null,
+    drillCurrentRetryCount: 0,
+    drillCurrentMoves: [],
+    drillLastCommEntry: null,
+    drillLastCommMoves: [],
+    algReviewPeekVisible: false,
+    algReviewPeeked: false,
+  });
+
   startDrillSession = async () => {
     const { drillMode, activeView } = this.state;
     if (!isAlgorithmDrill(drillMode)) return;
@@ -5494,33 +5662,14 @@ class App extends React.Component {
       const queue = this.buildDrillQueue(filteredEntries, {
         weightByLastSeen: this.state.drillMode === "alg-review",
       });
-      const now = Date.now();
-
       const startingReview = drillMode === "alg-review" && queue.length > 0;
       if (startingReview) {
         this.safeRemoveLocalStorageItem("algReviewProgress");
       }
 
-      const processedMoveCount = this.setDrillProcessedMoveCursor();
       this.setState({
-        drillLoading: false,
-        drillSessionActive: Boolean(queue.length),
-        drillQueue: queue,
-        drillCurrentIndex: 0,
-        drillCurrentEntry: queue[0] || null,
-        drillNextEntry: queue[1] || null,
-        drillExecutingEntry: null,
-        drillExecutionStartIndex: null,
-        drillProcessedMoveCount: processedMoveCount,
-        drillStatusMessage: queue.length ? "Ready" : "No algs found for this set",
-        drillCompletedCount: 0,
-        drillSkippedCount: 0,
-        drillReviewEntries: [],
-        drillPromptStartedAt: now,
-        drillAttemptStartedAt: null,
-        drillCurrentRetryCount: 0,
-        drillLastCommEntry: null,
-        drillLastCommMoves: [],
+        ...this.drillQueueState(queue),
+        focusedReview: false,
         algReviewProgress: startingReview ? null : this.state.algReviewProgress,
       });
     } catch (error) {
@@ -5566,13 +5715,14 @@ class App extends React.Component {
         : currentState.drillReviewEntries;
       let nextAttemptRecords = currentState.algReviewAttemptRecords;
 
-      if (isAlgReview && currentEntry) {
+      if (currentEntry && (isAlgReview || missed || skipped)) {
         const record = this.buildDrillAttemptRecord(currentEntry, {
           skipped,
           matched: !missed && !skipped,
           retries: currentState.drillCurrentRetryCount || 0,
           performedAlg: Array.isArray(currentState.drillCurrentMoves) ? currentState.drillCurrentMoves.join(" ") : "",
-          promptStartedAt: currentState.drillPromptStartedAt,
+          promptStartedAt: !isAlgReview && currentState.drillExecutingEntry
+            ? currentState.drillFlowPromptStartedAt : currentState.drillPromptStartedAt,
           startedAt: currentState.drillAttemptStartedAt || Date.now(),
         });
         nextAttemptRecords = this.persistAlgReviewAttemptRecords([
@@ -5581,7 +5731,7 @@ class App extends React.Component {
         ]);
       }
 
-      if (isAlgReview && !nextEntry) {
+      if (isAlgReview && !nextEntry && !currentState.focusedReview) {
         this.safeRemoveLocalStorageItem("algReviewProgress");
       }
       if (isAlgReview) {
@@ -5606,7 +5756,8 @@ class App extends React.Component {
             ? []
             : currentState.drillLastCommMoves,
         algReviewAttemptRecords: nextAttemptRecords,
-        algReviewProgress: isAlgReview && !nextEntry ? null : currentState.algReviewProgress,
+        algReviewProgress: isAlgReview && !nextEntry && !currentState.focusedReview ? null : currentState.algReviewProgress,
+        algReviewPeeked: false,
         drillSessionActive: Boolean(nextEntry),
         drillStatusMessage: skipped ? "Skipped" : missed ? "Marked for review" : currentState.drillStatusMessage,
         drillPromptStartedAt: Date.now(),
@@ -5618,7 +5769,7 @@ class App extends React.Component {
   };
   endDrillSession = () => {
     if (this.state.drillMode === "alg-review") {
-      this.safeRemoveLocalStorageItem("algReviewProgress");
+      if (!this.state.focusedReview) this.safeRemoveLocalStorageItem("algReviewProgress");
       this.resetAlgReviewAttemptCube();
     }
 
@@ -5640,7 +5791,9 @@ class App extends React.Component {
       drillAttemptStartedAt: null,
       drillCurrentRetryCount: 0,
       algReviewPeekVisible: false,
-      algReviewProgress: null,
+      algReviewPeeked: false,
+      focusedReview: false,
+      algReviewProgress: this.state.focusedReview ? this.state.algReviewProgress : null,
     });
   };
   getSolveDisplayNumber = (solve, solves) => {
@@ -5657,19 +5810,7 @@ class App extends React.Component {
     return index >= 0 ? index + 1 : "--";
   };
 
-  getSolveRankInSession = (solve, solves) => {
-    if (!solve || !Array.isArray(solves) || isDnfValue(solve.DNF)) {
-      return null;
-    }
-
-    const completedSolves = solves
-      .filter((entry) => !isDnfValue(entry.DNF) && Number.isFinite(parseFloat(entry.time_solve)))
-      .slice()
-      .sort((a, b) => parseFloat(a.time_solve) - parseFloat(b.time_solve));
-
-    const index = completedSolves.findIndex((entry) => this.isSameSolveRecord(entry, solve));
-    return index >= 0 ? index + 1 : null;
-  };
+  getSolveRankInSession = rankInHistory;
 
   getSolveHistoryTag = (solve, solves) => {
     if (!solve) {
@@ -5872,6 +6013,7 @@ class App extends React.Component {
   };
 
   formatInlineDuration = (seconds) => {
+    if (seconds == null || seconds === "") return null;
     const value = Number(seconds);
     if (!Number.isFinite(value)) {
       return null;
@@ -5923,133 +6065,20 @@ class App extends React.Component {
     };
   };
 
-  getRecentCommHistory = (solves = [], limit = 8) => {
-    const recentSolves = Array.isArray(solves) ? solves.slice().reverse() : [];
-    const commsByToken = new Map();
-
-    recentSolves.forEach((solve) => {
-      if (!solve || !Array.isArray(solve.comm_stats) || !solve.comm_stats.length) {
-        return;
-      }
-
-      let previousEndIndex = 0;
-      solve.comm_stats.forEach((comm) => {
-        const token = this.formatCommSummaryToken(comm);
-        const boundary = this.getCommBoundary(comm, previousEndIndex + 1);
-        const timing = this.getCommTimingSeconds(solve, comm, previousEndIndex);
-
-        if (boundary.end !== null) {
-          previousEndIndex = boundary.end;
-        }
-
-        if (!token || comm.phase === "unknown") {
-          return;
-        }
-
-        const existing = commsByToken.get(token) || {
-          token,
-          phase: comm.phase,
-          count: 0,
-          recogTotal: 0,
-          recogCount: 0,
-          execTotal: 0,
-          execCount: 0,
-          lastSeen: null,
-        };
-
-        existing.count += 1;
-
-        if (Number.isFinite(timing.recog)) {
-          existing.recogTotal += Number(timing.recog);
-          existing.recogCount += 1;
-        }
-
-        if (Number.isFinite(timing.exec)) {
-          existing.execTotal += Number(timing.exec);
-          existing.execCount += 1;
-        }
-
-        if (!existing.lastSeen || ((solve.date || 0) > existing.lastSeen)) {
-          existing.lastSeen = solve.date || existing.lastSeen;
-        }
-
-        commsByToken.set(token, existing);
-      });
+  caseObservations = (solve) => observeSolve(solve, (record) => {
+    const offsets = this.getTimedMoveOffsets(record);
+    let end = 0;
+    return (Array.isArray(record.comm_stats) ? record.comm_stats : []).map((comm) => {
+      if (!comm) return null;
+      const timing = this.getCommTimingSeconds(record, comm, end, offsets);
+      const boundary = this.getCommBoundary(comm, end + 1);
+      if (boundary.end !== null) end = boundary.end;
+      return { ...comm, ...timing, lookup: this.getSolveDetailsCommLookup(comm) };
     });
+  });
 
-    return [...commsByToken.values()]
-      .map((entry) => ({
-        token: entry.token,
-        phase: entry.phase,
-        count: entry.count,
-        avgRecog:
-          entry.recogCount > 0 ? entry.recogTotal / entry.recogCount : null,
-        avgExec:
-          entry.execCount > 0 ? entry.execTotal / entry.execCount : null,
-        lastSeen: entry.lastSeen,
-      }))
-      .sort((a, b) => {
-        if (b.count !== a.count) {
-          return b.count - a.count;
-        }
-
-        const aExec = Number.isFinite(a.avgExec) ? a.avgExec : Number.POSITIVE_INFINITY;
-        const bExec = Number.isFinite(b.avgExec) ? b.avgExec : Number.POSITIVE_INFINITY;
-        if (aExec !== bExec) {
-          return bExec - aExec;
-        }
-
-        return String(a.token).localeCompare(String(b.token));
-      })
-      .slice(0, limit);
-  };
-
-  getAlgLibraryCaseStatsMap = (solves = []) => {
-    const recentSolves = Array.isArray(solves) ? solves.slice().reverse() : [];
-    const statsByCase = new Map();
-
-    recentSolves.forEach((solve) => {
-      if (!solve || !Array.isArray(solve.comm_stats) || !solve.comm_stats.length) {
-        return;
-      }
-
-      let previousEndIndex = 0;
-      solve.comm_stats.forEach((comm) => {
-        if (!comm || !comm.phase || !comm.parse_text || comm.phase === "unknown") {
-          return;
-        }
-
-        const timing = this.getCommTimingSeconds(solve, comm, previousEndIndex);
-        const boundary = this.getCommBoundary(comm, previousEndIndex + 1);
-        if (boundary.end !== null) {
-          previousEndIndex = boundary.end;
-        }
-
-        const key = `${comm.phase}:${comm.parse_text}`;
-        const existing = statsByCase.get(key) || {
-          count: 0,
-          execTotal: 0,
-          execCount: 0,
-          recogTotal: 0,
-          recogCount: 0,
-        };
-
-        existing.count += 1;
-        if (Number.isFinite(timing.exec)) {
-          existing.execTotal += Number(timing.exec);
-          existing.execCount += 1;
-        }
-        if (Number.isFinite(timing.recog)) {
-          existing.recogTotal += Number(timing.recog);
-          existing.recogCount += 1;
-        }
-
-        statsByCase.set(key, existing);
-      });
-    });
-
-    return statsByCase;
-  };
+  getRecentCommHistory = (solves = [], limit = 8, order = "recent") =>
+    commHistory(solves.flatMap(this.caseObservations), order, limit);
 
   getLastSolveEventLabel = (solve) => {
     if (!solve || !Array.isArray(solve.comm_stats) || !solve.comm_stats.length) {
@@ -6105,18 +6134,20 @@ class App extends React.Component {
     );
 
     return {
-      id: (data && data.id) || this.buildSolveId(),
-      date: Date.now(),
+      id: setting.ATTEMPT_ID || (data && data.id) || this.buildSolveId(),
+      date: setting.RECORDING?.startedAt ?? Date.now(),
+      recordingContext: setting.RECORDING,
+      manualResult: Boolean(setting.RECORDING && !setting.SOLVE),
       updatedAt: Date.now(),
       time_solve:
         parsedMetrics.time_solve !== null && parsedMetrics.time_solve !== undefined
           ? parsedMetrics.time_solve
           : fallbackTotal,
-      memo_time:
+      memo_time: setting.MEMO === null ? null :
         parsedMetrics.memo_time !== null && parsedMetrics.memo_time !== undefined
           ? parsedMetrics.memo_time
           : fallbackMemo,
-      exe_time:
+      exe_time: setting.MEMO === null ? null :
         parsedMetrics.exe_time !== null && parsedMetrics.exe_time !== undefined
           ? parsedMetrics.exe_time
           : fallbackExe,
@@ -6142,36 +6173,7 @@ class App extends React.Component {
       parseError,
     };
   };
-  getOrientationRotationPrefix = (orientation) => {
-    const orientationDict = {
-      "white-green": "",
-      "white-blue": "y2",
-      "white-orange": "y'",
-      "white-red": "y",
-      "green-white": "y2 x'",
-      "green-yellow": "x",
-      "green-orange": "x y'",
-      "green-red": "x y",
-      "yellow-green": "z2",
-      "yellow-blue": "x2",
-      "yellow-orange": "z2 y",
-      "yellow-red": "x2 y",
-      "blue-white": "x'",
-      "blue-yellow": "x' y2",
-      "blue-orange": "x' y'",
-      "blue-red": "x' y",
-      "orange-white": "z y",
-      "orange-green": "z",
-      "orange-yellow": "z y'",
-      "orange-blue": "y2 z'",
-      "red-white": "z' y'",
-      "red-green": "z'",
-      "red-yellow": "z' y",
-      "red-blue": "y2 z'",
-    };
-
-    return orientationDict[orientation] || "";
-  };
+  getOrientationRotationPrefix = (orientation) => getOrientationData(orientation || "white-green").rotationPrefix;
 
   orientSolveForCubedb = (recordedSolve, orientation) => {
     const rotationPrefix = this.getOrientationRotationPrefix(orientation);
@@ -6236,7 +6238,18 @@ class App extends React.Component {
     }
   };
   runLocalParse = (setting, _reason = null) => {
-    const localResult = buildLocalSolveResult(setting, this.convert_sec_to_format);
+    let localResult;
+    try {
+      localResult = buildLocalSolveResult(setting, this.convert_sec_to_format);
+    } catch (error) {
+      setting.RECORDING.warnings.push("The recorded moves could not be parsed.");
+      this.askForAttemptResult(setting, null, error.message);
+      return;
+    }
+    if (setting.RECORDING?.warnings.length) {
+      this.askForAttemptResult(setting, localResult);
+      return;
+    }
     this.setState({
       parsed_solve: localResult,
       parsed_solve_cubedb: localResult.cubedb || null,
@@ -6247,10 +6260,10 @@ class App extends React.Component {
     this.handle_solve_status("Ready for scrambling");
   };
 
-  newMovesNotation(move) {
-    const halfTurn = move.endsWith("2");
-    const turns = halfTurn ? [move.slice(0, -1), move.slice(0, -1)] : [move];
+  newMovesNotation(move, deviceEvent) {
     const timestamp = Date.now();
+    const { turns, event } = captureMove(move, deviceEvent, timestamp, this.state.cube_moves.length);
+    if (this.state.activeView !== "drill" || this.attempt) this.recordingEvents.push(event);
     this.setState((state) => ({
       cube_moves: [...state.cube_moves, ...turns],
       cube_moves_time: [...state.cube_moves_time, ...turns.map(() => timestamp)],
@@ -6332,12 +6345,19 @@ class App extends React.Component {
         if (event.type === "FACELETS") {
           this.setCachedGanMac(session.device || cube.device, cube.deviceMAC);
           this.setSmartCubeConnection({ connected: true, cube });
+          this.baseline = { facelets: event.facelets, serial: event.serial, index: 0 };
         } else if (event.type === "MOVE") {
-          this.newMovesNotation(event.move);
+          this.newMovesNotation(event.move, event);
         } else if (event.type === "DISCONNECT") {
           this.ganSession = null;
           this.setSmartCubeConnection({ connected: false, connectionNotice: "Cube disconnected." });
         }
+      }, (snapshot) => {
+        if (this.ganSession !== session || !this.attempt) return;
+        const key = this.attempt.stoppedAt == null ? "startState" : "endState";
+        const index = this.state.cube_moves.length;
+        if (key === "startState" && index !== this.attempt.firstSolveIndex) return;
+        this.attempt[key] = { serial: snapshot.serial, facelets: snapshot.facelets, index };
       });
       await session.stream.ready;
       return this.ganSession === session;
@@ -6364,8 +6384,13 @@ class App extends React.Component {
     }
   }
   componentDidUpdate = (prevProps, prevState) => {
-    if (this.state.timerActive && (!this.isLiveTimerView() || prevState.activeView !== this.state.activeView)) {
-      this.setState({ timerActive: false });
+    const leftDrill = prevState.activeView === "drill" && this.state.activeView !== "drill";
+    const abandonedTimer = this.state.timerActive && (!this.isLiveTimerView() || prevState.activeView !== this.state.activeView);
+    if (!this.state.finishingAttempt && (leftDrill || abandonedTimer)) {
+      this.attempt = null;
+      this.recordingEvents = [];
+      this.baseline = null;
+      this.setState({ timerActive: false, cube_moves: [], cube_moves_time: [], moves_to_show: "" });
     }
 
     if (this.state.activeView === "drill" && this.state.drillTab === "setup" && !this.state.drillSessionActive &&
@@ -6413,19 +6438,20 @@ class App extends React.Component {
   };
   convert_time_to_sec = (time) => {
     let split_time = time.split(":");
-    if (split_time.length == 1) {
+    if (split_time.length === 1) {
       return parseFloat(time);
     }
     return parseFloat(split_time[0]) * 60 + parseFloat(split_time[1]);
   };
   convert_sec_to_format = (time) => {
+    if (time == null) return "—";
     if (typeof time == "string") {
       return time;
     }
     let time_str;
     let minute = Math.floor(time / 60);
     let sec = (time - minute * 60).toFixed(2);
-    if (minute != 0) {
+    if (minute !== 0) {
       if (sec < 10) {
         time_str = `${minute}:0${sec}`;
       } else {
@@ -6443,7 +6469,7 @@ class App extends React.Component {
   initialAveragesNoSolves = () => this.initialAverages([]);
 
   initialAverages = (solveStats) => {
-    const { activeSession } = this.ensureSessionStorage({ skipDatabaseMirror: true });
+    const { activeSession } = this.ensureSessionStorage();
     const solves = solveStats || (activeSession && activeSession.solves) || [];
     const averages = {
       ...computeSessionAggregateStats(solves, { formatSeconds: this.convert_sec_to_format }),
@@ -6462,11 +6488,7 @@ class App extends React.Component {
         return nextSolves;
       }
 
-      nextSolves[num_solve] = {
-        ...nextSolves[num_solve],
-        time_solve: parseFloat(nextSolves[num_solve].time_solve) + 2,
-        exe_time: parseFloat(nextSolves[num_solve].exe_time) + 2,
-      };
+      nextSolves[num_solve] = applySolveResult(nextSolves[num_solve], "plus2");
 
       return nextSolves;
     });
@@ -6493,10 +6515,8 @@ class App extends React.Component {
         return nextSolves;
       }
 
-      nextSolves[num_solve] = {
-        ...nextSolves[num_solve],
-        DNF: !isDnfValue(nextSolves[num_solve].DNF),
-      };
+      nextSolves[num_solve] = applySolveResult(nextSolves[num_solve],
+        isDnfValue(nextSolves[num_solve].DNF) ? "ok" : "dnf");
 
       return nextSolves;
     });
@@ -6577,39 +6597,11 @@ class App extends React.Component {
 
     this.setState({ renderTable: new_table });
   };
-  generateCsvURL = (solve_stats, averages) => {
-    let items = solve_stats.map((solve) => ({
-      ...solve,
-      date: formatSydneyIso(solve.date),
-      ...(solve.updatedAt != null && { updatedAt: formatSydneyIso(solve.updatedAt) }),
-    }));
-    const replacer = (key, value) => (value === null ? "" : value); // specify how you want to handle null values here
-    let header = Object.keys(items[0]);
-    const csv_solves = [
-      header.join(","), // header row first
-      ...items.map((row) =>
-        header
-          .map((fieldName) => JSON.stringify(row[fieldName], replacer))
-          .join(",")
-      ),
-    ].join("\r\n");
-    items = averages;
-    header = Object.keys(items);
-    items = Object.values(items);
-    items = [...items].map(function (x) {
-      if (typeof x === "object") {
-        let obj = x["time"];
-        return obj;
-      }
-      return x;
-    });
-
-    const csv_averages = [header.join(","), [...items].join(",")].join("\r\n");
-
-    const all = csv_averages + "\r\n\r\n" + csv_solves;
-    var data = new Blob([all], { type: "text/csv" });
-    let url_csv = window.URL.createObjectURL(data);
-    return url_csv;
+  downloadSessionCsv = () => {
+    const solves = this.state.solves_stats;
+    if (!solves.length) return;
+    const csv = sessionCsv(solves, this.state.averages);
+    this.downloadBlobFile(new Blob([csv], { type: "text/csv;charset=utf-8" }), "jbld-session.csv");
   };
   calc_best_average = () => this.initialAverages();
   calc_best_average_after_delete = () => this.initialAverages();
@@ -6617,22 +6609,16 @@ class App extends React.Component {
   initialStatsFromLocalstorage = () => {
     const { sessions, activeSessionId, activeSession } = this.ensureSessionStorage();
     const solve_stats = activeSession && Array.isArray(activeSession.solves) ? activeSession.solves : [];
-    const averages = this.initialAverages(solve_stats);
-
-    if (solve_stats.length > 0) {
-      let url_csv = this.generateCsvURL(solve_stats, averages);
-      this.setState({ url_stats: url_csv }, () => {});
-    } else {
-      this.setState({ url_stats: "" });
-    }
-
+    this.initialAverages(solve_stats);
     this.setState({ sessions, activeSessionId, solves_stats: solve_stats });
-    this.renderTableData(solve_stats);
   };
   addSolveToLocalStorage = (data, setting, parseError = null) => {
     const solveStats = this.buildSolveRecord(data, setting, parseError);
 
-    this.updateActiveSessionSolves((currentSolves) => [...currentSolves, solveStats]);
+    this.updateActiveSessionSolves((currentSolves) =>
+      currentSolves.some((solve) => solve.id === solveStats.id) ? currentSolves : [...currentSolves, solveStats],
+      setting.LOCAL_SESSION_ID
+    );
     this.markAlgLibraryCommsSeen(solveStats.comm_stats, solveStats.date);
     if (this.hasCloudSync()) {
       this.syncSessionsWithCloud(this.state.activeSessionId).catch((error) => {
@@ -6668,6 +6654,9 @@ class App extends React.Component {
       .catch(() => null)
       .then(async () => {
         // Read after startup hydration so early attempts cannot truncate older history.
+        if (this.localPersistenceReady && !this.practiceStorageHydrated && !replaceAll) {
+          throw new Error("Full practice history could not be loaded.");
+        }
         const snapshot = this.practiceSolvesCache;
         await persistPracticeSolvesToDatabase(snapshot);
         this.cacheRecentPracticeSolves(snapshot);
@@ -6700,6 +6689,7 @@ class App extends React.Component {
       practice_label: this.getPracticeLabel(practiceType),
     };
     const currentSolves = this.practiceSolvesCache;
+    if (currentSolves.some((solve) => solve.id === solveStats.id)) return solveStats;
     const nextSolves = [...currentSolves, solveStats];
     this.persistPracticeSolves(nextSolves);
     this.markAlgLibraryCommsSeen(solveStats.comm_stats, solveStats.date);
@@ -6723,33 +6713,24 @@ class App extends React.Component {
           ...result.session,
           solves: [],
         });
-        const normalizedSolve = this.normalizeServerSolve(result.saved_solve);
-        const { sessions } = this.ensureSessionStorage();
-        const existingIndex = sessions.findIndex((session) => session.id === normalizedSession.id);
-        let nextSessions = [...sessions];
-
-        if (existingIndex >= 0) {
-          const existingSolves = Array.isArray(nextSessions[existingIndex].solves)
-            ? nextSessions[existingIndex].solves
-            : [];
-          nextSessions[existingIndex] = {
-            ...nextSessions[existingIndex],
-            ...normalizedSession,
-            solves: [...existingSolves, normalizedSolve],
-          };
-        } else {
-          nextSessions.push({
-            ...normalizedSession,
-            solves: [normalizedSolve],
-          });
-        }
-
-        this.persistSessionStorage(nextSessions, normalizedSession.id);
+        const { sessions, activeSessionId } = this.ensureSessionStorage();
+        // The backend uses a default session for local-only IDs. Keep the
+        // attempt in the session that was active when the timer started.
+        const owner = sessions.find((session) => String(session.id) === String(setting.LOCAL_SESSION_ID))
+          || normalizedSession;
+        const normalizedSolve = withServerRecording(this.normalizeServerSolve({
+          ...result.saved_solve, session_id: owner.id, link: result.cubedb || result.saved_solve.link,
+        }), setting);
+        const nextSessions = mergeRemoteSessions(sessions, [
+          { ...owner, solves: [normalizedSolve] },
+        ], { server: true });
+        const currentId = activeSessionId ?? owner.id;
+        this.persistSessionStorage(nextSessions, currentId);
         this.markAlgLibraryCommsSeen(normalizedSolve.comm_stats, normalizedSolve.date);
         this.setState(
           {
             sessions: nextSessions,
-            activeSessionId: normalizedSession.id,
+            activeSessionId: currentId,
           },
           this.initialStatsFromLocalstorage
         );
@@ -6767,55 +6748,12 @@ class App extends React.Component {
       this.setState({ connectionNotice: null });
     }
   };
-  extract_solve_from_cube_moves = (timer_finish) => {
-    const storedParseSettings = { ...this.state.parse_settings };
-    let parse_setting_new = { ...storedParseSettings };
-    let solve_time = 0;
-    let moves = this.state.cube_moves;
-    let moves_time = this.state.cube_moves_time;
-    let time_start_solve = this.state.timeStart;
-    let time_end_solve = timer_finish;
-    const extracted = extractRecordedSolveData({
-      moves,
-      moveTimes: moves_time,
-      timeStart: time_start_solve,
-      timeFinish: time_end_solve,
-    });
-    const scramble = extracted.scramble;
-    const solve = extracted.solve;
-    const memo_time = extracted.memoTime;
-
-    solve_time = ((time_end_solve - time_start_solve) / 1000).toFixed(2);
-    console.log(time_end_solve, time_start_solve, solve_time)
-    const extractedScramble = scramble
-      .join(" ")
-      .toString()
-      .replace(/  +/g, " ");
-    const hasRecordedCubeMoves = Array.isArray(moves) && moves.length > 0;
-    const isPracticeSolve = this.state.activeView === "practice";
-    const plannedScramble = this.getActiveScramble();
-    const storedScrambleType = this.getSolveScrambleTypeFromSettings(storedParseSettings);
-    parse_setting_new["PLANNED_SCRAMBLE"] = plannedScramble || "";
-    parse_setting_new["SCRAMBLE_TYPE"] = isPracticeSolve ? this.state.practiceScrambleType : storedScrambleType;
-    parse_setting_new["SCRAMBLE"] = extractedScramble || (hasRecordedCubeMoves ? "" : plannedScramble || "");
-    parse_setting_new["SOLVE"] = solve
-      .join(" ")
-      .toString()
-      .replace(/  +/g, " ");
-    parse_setting_new["MEMO"] = memo_time.toString();
-    parse_setting_new["TIME_SOLVE"] = solve_time.toString();
-    // console.log(scramble.length);
-    // console.log(this.state.cube_moves_time);
-
-    parse_setting_new["SOLVE_TIME_MOVES"] = JSON.stringify(extracted.solveMoveOffsets);
-    parse_setting_new["SAVE_SOLVE"] = !isPracticeSolve;
-    parse_setting_new["PRACTICE_MODE"] = isPracticeSolve;
-    parse_setting_new["PRACTICE_TYPE"] = isPracticeSolve ? this.state.practiceScrambleType : null;
-    parse_setting_new["SESSION_ID"] = !isPracticeSolve && this.isServerSessionId(this.state.activeSessionId)
-      ? this.state.activeSessionId
-      : null;
-    this.setState({ parse_settings: isPracticeSolve ? storedParseSettings : parse_setting_new });
-    return parse_setting_new;
+  requestCubeSnapshot = () => {
+    const cube = this.ganSession?.cube;
+    if (!cube?.sendCubeCommand) return;
+    // Some transports supply only turn notifications. A missing snapshot
+    // must never prevent recording or finishing a solve.
+    Promise.resolve().then(() => cube.sendCubeCommand({ type: "REQUEST_FACELETS" })).catch(() => {});
   };
 
   handle_solve_status = (next_status) => {
@@ -6883,14 +6821,26 @@ class App extends React.Component {
       this.setState({ solve_status: next_status });
     }
   };
-  handle_onStart_timer = (timer_start) => {
-    this.setState({
-      timerActive: true,
-      timeStart: timer_start,
-      moves_to_show: "",
-      parse_settings: { ...this.state.parse_settings, DATE_SOLVE: formatSydneyDateTime(timer_start, { includeYear: true }) },
-    });
+  handle_onStart_timer = (startedAt) => {
+    if (this.attempt || this.state.solveResultEditor) return false;
+    const { activeView, practiceScrambleType, parse_settings, gan } = this.state;
+    const activeSessionId = this.state.activeSessionId ?? this.ensureSessionStorage().activeSessionId;
+    const practiceType = activeView === "practice" ? practiceScrambleType : null;
+    this.attempt = {
+      id: this.buildSolveId(),
+      startedAt, sessionId: activeSessionId, practiceType, gan,
+      serverSessionId: !practiceType && this.isServerSessionId(activeSessionId) ? activeSessionId : null,
+      settings: { ...parse_settings, DATE_SOLVE: formatSydneyDateTime(startedAt, { includeYear: true }) },
+      plannedScramble: this.getActiveScramble(),
+      scrambleType: this.getSolveScrambleTypeFromSettings(),
+      firstSolveIndex: this.state.cube_moves.length,
+      baseline: this.baseline,
+      warnings: [],
+    };
+    this.requestCubeSnapshot();
+    this.setState({ timerActive: true, timeStart: startedAt, timeFinish: null, moves_to_show: "" });
     this.handle_solve_status("Memo");
+    return true;
   };
   makeid = (length) => {
     var result = "";
@@ -6902,63 +6852,70 @@ class App extends React.Component {
     }
     return result;
   };
-  handle_onStop_timer = (timer_finish) => {
-    const timeStart = this.state.timeStart;
-    // Keep the header action locked until the final cube moves have arrived.
-    new Promise((resolve) => setTimeout(resolve, 400))
-      .then(() => {
-        if (timeStart !== this.state.timeStart) return;
-        this.setState({ timerActive: false });
-        const hasValidStart = Number.isFinite(timeStart);
-
-        if (this.state.gan === true) {
-          if (!this.state.cube_moves_time.length) {
-            this.handle_accidental_timer_stop("No solve moves were recorded, so that stop was ignored.");
-            return;
-          }
-          console.log("here gan");
-          timer_finish =
-            this.state.cube_moves_time[this.state.cube_moves_time.length - 1] +
-            1;
-        }
-
-        if (!hasValidStart || !Number.isFinite(timer_finish) || timer_finish <= timeStart) {
-          this.handle_accidental_timer_stop("Timer stop happened before a valid solve was recorded.");
-          return;
-        }
-
-        if (timer_finish - timeStart < 350) {
-          this.handle_accidental_timer_stop("Very short timer stop ignored.");
-          return;
-        }
-
-        this.setState({ timeFinish: timer_finish });
-        this.handle_solve_status("Parsing...");
-        this.handle_parse_solve(timer_finish);
-        this.setState({ cube_moves: [], cube_moves_time: [], moves_to_show: "" });
-        this.handle_scramble();
-      })
-      .catch((data) => console.log(data));
-  };
-  handle_export_setting = (settings) => {
-    let new_settings = { ...this.state.parse_settings };
-    for (var key in settings) {
-      if (!(key in this.state.parse_settings)) {
-        if (key == "CUBE_OREINTATION") {
-          new_settings[key] = settings[key];
-        } else if (key == "SCRAMBLE_TYPE") {
-          new_settings[key] = settings[key];
-        } else {
-          console.log("wrong keys : ", key);
-        }
-      } else {
-        new_settings[key] = settings[key];
+  handle_onStop_timer = (stoppedAt) => {
+    const attempt = this.attempt;
+    if (!attempt || attempt.stoppedAt != null) return;
+    attempt.stoppedAt = stoppedAt;
+    this.setState({ finishingAttempt: true });
+    this.requestCubeSnapshot();
+    // Block only the short wait for the final Bluetooth notification. A
+    // stopped attempt owns its original session, settings and scramble.
+    this.finishTimer = setTimeout(() => {
+      this.attempt = null;
+      this.setState({ timerActive: false, finishingAttempt: false });
+      if (!Number.isFinite(stoppedAt - attempt.startedAt) || stoppedAt - attempt.startedAt < 350) {
+        this.handle_accidental_timer_stop("Very short timer stop ignored.");
+        return;
       }
-      this.setState({ parse_settings: new_settings });
+      const setting = finishRecording(
+        attempt, this.state.cube_moves, this.state.cube_moves_time, this.recordingEvents, stoppedAt
+      );
+      this.recordingEvents = [];
+      this.baseline = null;
+      this.setState({
+        timeFinish: setting.RECORDING.finishedAt, cube_moves: [], cube_moves_time: [], moves_to_show: "",
+        solve_status: this.state.gan ? "Ready for scrambling" : "Connect Cube",
+      });
+      if (!setting.SOLVE) {
+        this.askForAttemptResult(setting);
+      } else {
+        this.handle_parse_solve(setting);
+      }
+      this.handle_scramble(attempt.practiceType ? "practice" : "solve");
+    }, attempt.gan ? 400 : 0);
+  };
+
+  askForAttemptResult = (setting, data = null, parseError = null) => {
+    const result = data || {
+      txt: [this.convert_sec_to_format(Number(setting.TIME_SOLVE)), "", "Scramble:", setting.SCRAMBLE].join("\n"),
+      commStats: [], moveTimeline: [], DNF: false,
+    };
+    const solve = this.buildSolveRecord(result, setting, parseError);
+    if (!this.safeSetJsonStorage("pendingResult", { setting, solve })) {
+      this.setState({ connectionNotice: "Save this result before closing the app." });
     }
-    localStorage.setItem("setting", JSON.stringify(new_settings));
+    this.setState({
+      solveResultEditor: {
+        solve, result: "", category: "", stage: "", customReason: "", newAttempt: setting,
+      },
+    });
+  };
+
+  handle_export_setting = (settings) => {
+    const next = { ...this.state.parse_settings };
+    for (const [key, value] of Object.entries(settings)) {
+      if (Object.prototype.hasOwnProperty.call(next, key) ||
+          ["CUBE_OREINTATION", "SCRAMBLE_TYPE", "PARITY_EDGE_PARTNER"].includes(key)) {
+        next[key] = value;
+      }
+    }
+    this.setState({ parse_settings: next });
+    this.safeSetJsonStorage("setting", next);
   };
   handle_reset_cube = (message = "Cube state reset to solved.") => {
+    if (this.attempt) return;
+    this.recordingEvents = [];
+    this.baseline = null;
     const nextMessage =
       message && typeof message === "object" && typeof message.preventDefault === "function"
         ? "Cube state reset to solved."
@@ -6972,6 +6929,8 @@ class App extends React.Component {
     this.handle_solve_status("Ready for scrambling");
   };
   handle_accidental_timer_stop = (message = "Accidental stop ignored") => {
+    this.recordingEvents = [];
+    this.baseline = null;
     this.setState({
       cube_moves: [],
       cube_moves_time: [],
@@ -6981,94 +6940,79 @@ class App extends React.Component {
     });
     this.handle_solve_status("Ready for scrambling");
   };
-  handle_parse_solve = (timer_finish) => {
-    const setting = this.extract_solve_from_cube_moves(timer_finish);
-    console.log(setting);
-    if (this.state.remoteParserAvailable === false) {
-      this.runLocalParse(
-        setting,
-        "The advanced parser backend is unavailable, so JBLD used local PWA mode instead."
-      );
+  recoverUnfinishedResults = () => {
+    const keys = Object.keys(localStorage).filter((key) => key.startsWith("pendingParse:"));
+    const draft = this.parseJsonStorage("pendingResult", null);
+    if (!draft && !keys.length) return;
+    const { sessions, activeSessionId } = this.ensureSessionStorage();
+    const saved = new Set([...sessions.flatMap((session) => session.solves), ...this.practiceSolvesCache]
+      .map((solve) => solve.recordingContext?.attemptId || solve.id));
+    if (draft?.setting?.ATTEMPT_ID && draft.solve) {
+      if (saved.has(draft.setting.ATTEMPT_ID)) {
+        this.safeRemoveLocalStorageItem("pendingResult");
+      } else if (!this.state.solveResultEditor && !this.attempt) {
+        const setting = draft.setting;
+        if (!sessions.some((session) => String(session.id) === String(setting.LOCAL_SESSION_ID))) {
+          setting.LOCAL_SESSION_ID = activeSessionId;
+        }
+        this.setState({ solveResultEditor: { solve: draft.solve, result: "", category: "", stage: "",
+          customReason: "", newAttempt: setting } });
+      }
+    }
+    // Never replay a POST on startup. Parse any interrupted request locally.
+    for (const key of keys) {
+      const setting = this.parseJsonStorage(key, null);
+      if (!setting?.ATTEMPT_ID || !setting.RECORDING) continue;
+      if (!saved.has(setting.ATTEMPT_ID)) {
+        if (!sessions.some((session) => String(session.id) === String(setting.LOCAL_SESSION_ID))) {
+          setting.LOCAL_SESSION_ID = activeSessionId;
+        }
+        this.runLocalParse(setting);
+      }
+      this.localDatabaseWritePromise.then(() => this.safeRemoveLocalStorageItem(key));
+    }
+  };
+
+  handle_parse_solve = (setting) => {
+    const key = "pendingParse:" + setting.ATTEMPT_ID;
+    if (this.state.remoteParserAvailable !== true || setting.RECORDING.warnings.length ||
+        !this.safeSetJsonStorage(key, setting)) {
+      this.runLocalParse(setting);
       return;
     }
-    let result;
-    const requestOptions = {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(setting),
-    };
+    const request = this.parseRemotely(setting).then(() => this.localDatabaseWritePromise)
+      .then(() => this.safeRemoveLocalStorageItem(key))
+      .finally(() => this.remoteParses.delete(request));
+    this.remoteParses.add(request);
+    return request;
+  };
 
-    const parseUrl = `${this.getApiOrigin()}/parse`;
-
-    fetch(parseUrl, requestOptions)
-      .then(async (response) => {
-        const rawBody = await response.text();
-        let data = null;
-
-        try {
-          data = rawBody ? JSON.parse(rawBody) : null;
-        } catch (error) {
-          console.log("Failed to parse /parse response body");
-          console.log(rawBody);
-          throw error;
-        }
-
-        if (!response.ok) {
-          console.log("/parse returned error status", response.status);
-          console.log(data);
-          throw new Error(
-            data && data.details ? data.details : `Parse failed with status ${response.status}`
-          );
-        }
-
-        return data;
-      })
-      .then((data) => {
-        result = data && data.cubedb
-          ? {
-              ...data,
-              cubedb: this.withRecordedScrambleInCubedb(
-                data.cubedb,
-                setting.SCRAMBLE || "",
-                setting.SOLVE || null,
-                setting.CUBE_OREINTATION || null
-              ),
-            }
-          : data;
-        console.log("request to parsing server");
-        console.log(requestOptions);
-        if (result && result.save_error) {
-          console.warn("Solve parsed but failed to save on server", result.save_error);
-          this.setState({ connectionNotice: null });
-        }
-        this.setState({ parsed_solve: result });
-        if ("cubedb" in result) {
-          this.setState({ parsed_solve_cubedb: result["cubedb"] });
-          console.log(result["cubedb"]);
-          // window.open(result["cubedb"]);
-        }
-        if ("txt" in result) {
-          console.log(result["txt"]);
-          this.setState({ parsed_solve_txt: result["txt"] });
-        }
-
-        this.safelyStoreSolveResult(result, setting);
-
-        this.handle_solve_status("Ready for scrambling");
-      })
-      .catch((error) => {
-        console.log(requestOptions["body"]);
-        console.log(error);
-        const parseError = error && error.message ? error.message : "Unknown parse error";
-        this.setState({ remoteParserAvailable: false }, () => {
-          this.runLocalParse(
-            setting,
-            `The remote parser failed (${parseError}). JBLD switched to local PWA mode.`
-          );
-        });
+  parseRemotely = async (setting) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(`${this.getApiOrigin()}/parse`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(setting, (key, value) =>
+          ["RECORDING", "ATTEMPT_ID", "LOCAL_SESSION_ID"].includes(key) ? undefined : value),
       });
+      if (!response.ok) throw new Error(`Parser returned ${response.status}`);
+      const data = await response.json();
+      if (!data?.txt && !data?.saved_solve) throw new Error("Missing solve data.");
+      const result = data.cubedb ? {
+        ...data,
+        cubedb: this.withRecordedScrambleInCubedb(data.cubedb, setting.SCRAMBLE, setting.SOLVE, setting.CUBE_OREINTATION),
+      } : data;
+      this.setState({ parsed_solve: result, parsed_solve_cubedb: result.cubedb || null, parsed_solve_txt: result.txt });
+      this.safelyStoreSolveResult(result, setting);
+    } catch (error) {
+      this.setState({ remoteParserAvailable: false });
+      this.runLocalParse(setting);
+    } finally {
+      clearTimeout(timeout);
+    }
   };
   isLiveTimerView = () => {
     return (
@@ -7167,7 +7111,12 @@ class App extends React.Component {
       return;
     }
 
-    await this.localPersistenceReady?.catch(() => null);
+    try {
+      await this.localPersistenceReady;
+    } catch {
+      this.setState({ connectionNotice: "Reset cancelled because full history could not be loaded." });
+      return;
+    }
 
     const preservedSetting = this.state.parse_settings;
     const freshSession = this.buildSessionRecord("Session 1", []);
@@ -7178,6 +7127,7 @@ class App extends React.Component {
       localStorage.removeItem("solves");
       localStorage.removeItem("averages");
       localStorage.removeItem("practiceSolves");
+      localStorage.removeItem("pendingResult");
       localStorage.removeItem("setting");
       localStorage.removeItem(LIBRARY_PREFERENCES_KEY);
       localStorage.removeItem(MEMO_REVIEW_KEY);
@@ -7217,6 +7167,7 @@ class App extends React.Component {
           last_scramble: null,
           lastSolveScramble: null,
           lastPracticeScramble: null,
+        sessionMove: null, undoSessionMove: null,
         sessions: [freshSession],
         activeSessionId: freshSession.id,
         solves_stats: [],
@@ -7275,7 +7226,7 @@ class App extends React.Component {
 
     try {
       const entries = getBundledAlgLibraryEntries();
-      await replaceBundledAlgLibraryEntries(entries);
+      await replaceBundledAlgLibraryEntries(entries, { reset: true });
       await setLocalAppMetaValue("alg_library_seed_version", BUNDLED_ALG_LIBRARY_VERSION);
       const summary = await this.refreshAlgLibrarySummary();
       const totalCount = Array.isArray(summary && summary.counts)
@@ -7389,7 +7340,8 @@ class App extends React.Component {
       { value: "stats", label: "Stats", icon: "stats" },
       { value: "manage", label: "Manage", icon: "manage" },
     ];
-    const recentSolves = [...this.state.solves_stats].slice().reverse();
+    const { recent: recentSolves, chartTimes, dnfCount, completedCount, best: bestSingle } =
+      historyView(this.state.solves_stats);
     const algLibraryGroups = Array.from(
       new Set(
         (Array.isArray(this.state.algLibraryAllEntries) ? this.state.algLibraryAllEntries : [])
@@ -7397,22 +7349,16 @@ class App extends React.Component {
           .filter(Boolean)
       )
     ).sort((a, b) => a.localeCompare(b));
-    const chartSolves = recentSolves
-      .filter(({ DNF, time_solve }) => !isDnfValue(DNF) && Number.isFinite(parseFloat(time_solve)))
-      .slice(0, 20);
-    const chartTimes = chartSolves.map(({ time_solve }) => parseFloat(time_solve)).reverse();
-    const dnfCount = recentSolves.filter(({ DNF }) => isDnfValue(DNF)).length;
-    const completedCount = recentSolves.length - dnfCount;
     const latestSolve = recentSolves[0] || null;
-    const practiceSolves = Array.isArray(this.state.practiceSolves) ? this.state.practiceSolves : [];
-    const recentPracticeSolves = [...practiceSolves].slice().reverse();
+    const allPracticeSolves = Array.isArray(this.state.practiceSolves) ? this.state.practiceSolves : [];
+    const practiceScope = this.state.activeView === "practice" && this.state.practiceTab === "stats"
+      ? this.state.practiceScope || "all" : "all";
+    const {
+      solves: practiceSolves, recent: recentPracticeSolves, stats: practiceStats, best: practiceBestSingle,
+      completedCount: practiceCompletedCount, dnfCount: practiceDnfCount, chartTimes: practiceChartTimes,
+      edges: practiceEdgesCount, corners: practiceCornersCount,
+    } = historyView(allPracticeSolves, practiceScope);
     const latestPracticeSolve = recentPracticeSolves[0] || null;
-    const practiceCompletedSolves = recentPracticeSolves.filter(({ DNF }) => !isDnfValue(DNF));
-    const practiceValidSolves = recentPracticeSolves.filter(
-      ({ DNF, time_solve }) => !isDnfValue(DNF) && Number.isFinite(parseFloat(time_solve))
-    );
-    const practiceValidTimes = practiceValidSolves.map(({ time_solve }) => parseFloat(time_solve));
-    const practiceStats = computeSessionAggregateStats(practiceSolves);
     const practiceMemoText = latestPracticeSolve ? this.convert_sec_to_format(latestPracticeSolve.memo_time) : "--";
     const practiceExecText = latestPracticeSolve ? this.convert_sec_to_format(latestPracticeSolve.exe_time) : "--";
     const practiceCountLabel = `${practiceSolves.length} ${practiceSolves.length === 1 ? "attempt" : "attempts"}`;
@@ -7420,20 +7366,12 @@ class App extends React.Component {
     const practiceMeanText = this.formatSummaryValue(practiceStats.aoAll, "--");
     const practiceMemoAvgText = this.formatSummaryValue(practiceStats.memo, "--");
     const practiceExecAvgText = this.formatSummaryValue(practiceStats.exe, "--");
-    const practiceBestSingle = practiceValidTimes.length ? Math.min(...practiceValidTimes) : null;
     const practiceBestText = practiceBestSingle === null ? "--" : this.convert_sec_to_format(practiceBestSingle);
-    const practiceDnfCount = recentPracticeSolves.filter(({ DNF }) => isDnfValue(DNF)).length;
-    const practiceCompletedCount = practiceCompletedSolves.length;
     const practiceAccuracyText = practiceSolves.length ? `${practiceCompletedCount}/${practiceSolves.length}` : "--";
-    const practiceEdgesCount = practiceSolves.filter((solve) => solve.practice_type === "edges").length;
-    const practiceCornersCount = practiceSolves.filter((solve) => solve.practice_type === "corners").length;
-    const practiceRecentCommHistory = this.getRecentCommHistory(recentPracticeSolves, 8);
-    const practiceChartSolves = practiceValidSolves.slice(0, 20);
-    const practiceChartTimes = practiceChartSolves.map(({ time_solve }) => parseFloat(time_solve)).reverse();
     const memoText = latestSolve ? this.convert_sec_to_format(latestSolve.memo_time) : "--";
     const execText = latestSolve ? this.convert_sec_to_format(latestSolve.exe_time) : "--";
-    const latestFive = recentSolves.slice(0, 5);
-    const recentCommHistory = this.getRecentCommHistory(recentSolves, 8);
+    const recentCommHistory = this.state.activeView === "alg-library" && this.state.algLibraryTab === "stats"
+      ? this.getRecentCommHistory(this.state.solves_stats, 8) : [];
     const algLibraryMatchCounts = this.state.algLibraryRecentMatches.reduce(
       (totals, entry) => ({
         ...totals,
@@ -7449,28 +7387,9 @@ class App extends React.Component {
     const memoAuditRows = this.state.memoAuditMismatchesOnly
       ? memoAuditFilteredRows.filter((row) => row.isMismatch)
       : memoAuditFilteredRows;
-    const trendLabel =
-      latestFive.length >= 2 &&
-      !isDnfValue(latestFive[0].DNF) &&
-      !isDnfValue(latestFive[latestFive.length - 1].DNF) &&
-      Number.isFinite(parseFloat(latestFive[0].time_solve)) &&
-      Number.isFinite(parseFloat(latestFive[latestFive.length - 1].time_solve))
-        ? parseFloat(latestFive[0].time_solve) <= parseFloat(latestFive[latestFive.length - 1].time_solve)
-          ? "Trending faster"
-          : "Needs review"
-        : "Building data";
-    const bestSingle = recentSolves
-      .filter(({ DNF, time_solve }) => !isDnfValue(DNF) && Number.isFinite(parseFloat(time_solve)))
-      .reduce((best, solve) => {
-        const next = parseFloat(solve.time_solve);
-        if (best === null || next < best) {
-          return next;
-        }
-        return best;
-      }, null);
     const sessionCount = recentSolves.length;
     const solveCountLabel = `${sessionCount} ${sessionCount === 1 ? "solve" : "solves"}`;
-    const troubleSolves = [...recentSolves]
+    const troubleSolves = (this.state.activeView === "study" ? recentSolves : [])
       .filter(({ time_solve }) => Number.isFinite(parseFloat(time_solve)))
       .sort((a, b) => parseFloat(b.time_solve) - parseFloat(a.time_solve))
       .slice(0, 3);
@@ -7498,7 +7417,7 @@ class App extends React.Component {
     const viewTitle = viewTitles[this.state.activeView] || viewTitles.solve;
     const selectedSolveDetailsPool =
       this.state.selectedSolveDetails && this.state.selectedSolveDetails.practice_type
-        ? practiceSolves
+        ? allPracticeSolves
         : activeSession && Array.isArray(activeSession.solves)
           ? activeSession.solves
           : [];
@@ -7551,7 +7470,8 @@ class App extends React.Component {
       const currentDrillMoves = Array.isArray(this.state.drillCurrentMoves) ? this.state.drillCurrentMoves.join(" ") : "";
       const nextPrompt = this.buildDrillPromptText(this.state.drillNextEntry);
       const algReviewGroups = Array.isArray(this.state.algReviewGroups) ? this.state.algReviewGroups : [];
-      const algReviewRecords = Array.isArray(this.state.algReviewAttemptRecords) ? this.state.algReviewAttemptRecords : [];
+      const algReviewRecords = Array.isArray(this.state.algReviewAttemptRecords)
+        ? this.state.algReviewAttemptRecords.filter((record) => record && record.mode !== "trace") : [];
       const algReviewRetries = algReviewRecords.reduce((total, record) => total + (Number(record.retries) || 0), 0);
       const algReviewProgress = this.state.algReviewProgress || this.parseJsonStorage("algReviewProgress", null);
       const drillTab = this.state.drillTab || "setup";
@@ -7755,8 +7675,9 @@ class App extends React.Component {
                     >
                       Skip
                     </button>
-                    <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.pauseDrillSession}>
-                      Pause
+                    <button type="button" className="drill_action_button drill_action_button_secondary"
+                      onClick={this.state.focusedReview ? this.endDrillSession : this.pauseDrillSession}>
+                      {this.state.focusedReview ? "Finish" : "Pause"}
                     </button>
                   </React.Fragment>
                 ) : (
@@ -7793,10 +7714,13 @@ class App extends React.Component {
                 </div>
               )}
               {setupMode === "trace" ? (
-                <TracePractice settings={this.state.parse_settings} />
+                <TracePractice settings={this.state.parse_settings} onReads={this.recordTraceReads}
+                  focus={this.state.focusedTrace} onClearFocus={() => this.setState({ focusedTrace: null })} />
               ) : setupMode === "memo" ? (
                 <MemoPractice
                   key={this.state.memoDrillRevision}
+                  focus={this.state.focusedMemo}
+                  onClearFocus={() => this.setState({ focusedMemo: null })}
                   settings={this.state.parse_settings}
                   loadEntries={this.loadAllLibraryEntries}
                   onSaveWord={this.saveMemoDrillWord}
@@ -7915,6 +7839,20 @@ class App extends React.Component {
                   <div className="drill_recent_list">
                     {recentDrillRecords.length ? (
                       recentDrillRecords.map((record) => {
+                        if (record.mode === "trace") {
+                          return (
+                            <article className="practice_pick" key={record.id}>
+                              <div>
+                                <strong>Trace · {record.sticker} · {record.caseCode}</strong>
+                                <span>{record.skipped ? "Skipped" : record.revealed ? "Revealed" :
+                                  record.matched ? "First try" : "Corrected"} · {formatSydneyDateTime(record.completedAt)}</span>
+                              </div>
+                              <div className="practice_pick_actions">
+                                <button type="button" onClick={() => this.startFocusedPractice([record], "trace")}>Identify</button>
+                              </div>
+                            </article>
+                          );
+                        }
                         const statusLabel = this.formatDrillAttemptStatus(record);
                         const statusKey = record.skipped ? "skipped" : record.matched ? "matched" : "review";
                         const pieceType = record.pieceType || record.piece_type || "";
@@ -8544,7 +8482,7 @@ class App extends React.Component {
               {recentCommHistory.length ? (
                 <div className="stats_comm_list">
                   {recentCommHistory.map((entry) => (
-                    <article key={`${entry.phase}-${entry.token}`} className="stats_comm_card">
+                    <article key={entry.key} className="stats_comm_card">
                       <div className="stats_comm_identity">
                         <div className="stats_comm_title_row">
                           <div className="stats_comm_token">{entry.token}</div>
@@ -8557,11 +8495,11 @@ class App extends React.Component {
                       </div>
                       <div className="stats_comm_metrics">
                         <div className="stats_comm_metric">
-                          <span>Recog</span>
+                          <span>Gap ({entry.gapCount})</span>
                           <strong>{this.formatInlineDuration(entry.avgRecog) || "--"}</strong>
                         </div>
                         <div className="stats_comm_metric">
-                          <span>Exec</span>
+                          <span>Exec ({entry.execCount})</span>
                           <strong>{this.formatInlineDuration(entry.avgExec) || "--"}</strong>
                         </div>
                       </div>
@@ -8580,53 +8518,66 @@ class App extends React.Component {
         </section>
       );
     } else if (this.state.activeView === "history") {
+      const openSessions = sessions.filter((session) => !session.archived);
+      const undo = this.state.undoSessionMove;
       mainView = (
         <section className="history_screen view_panel">
-          <div className="history_header">
-            <div className="history_session_picker">
-              <button
-                type="button"
-                className="history_session_button"
-                onClick={() =>
-                  this.setState((state) => ({
-                    historySessionMenuOpen: !state.historySessionMenuOpen,
-                  }))
-                }
-                aria-expanded={this.state.historySessionMenuOpen}
-              >
-                <span>{activeSession ? activeSession.name : "No active session"}</span>
-                <span className="history_session_chevron" aria-hidden="true"></span>
-              </button>
-              {this.state.historySessionMenuOpen && (
-                <div className="history_session_menu">
-                  {sessions.map((session) => {
-                    const summary = this.getSessionSummary(session);
-                    const isActive = activeSession && session.id === activeSession.id;
+          <div>
+            <div className="history_header">
+              <div className="history_session_picker">
+                <button
+                  type="button"
+                  className="history_session_button"
+                  onClick={() =>
+                    this.setState((state) => ({
+                      historySessionMenuOpen: !state.historySessionMenuOpen,
+                    }))
+                  }
+                  aria-expanded={this.state.historySessionMenuOpen}
+                >
+                  <span>{activeSession ? activeSession.name : "No active session"}</span>
+                  <span className="history_session_chevron" aria-hidden="true"></span>
+                </button>
+                {this.state.historySessionMenuOpen && (
+                  <div className="history_session_menu">
+                    {openSessions.map((session) => {
+                      const summary = this.getSessionSummary(session);
+                      const isActive = activeSession && session.id === activeSession.id;
 
-                    return (
-                      <button
-                        key={session.id}
-                        type="button"
-                        className={`history_session_option ${isActive ? "history_session_option_active" : ""}`}
-                        onClick={() =>
-                          this.setState({ historySessionMenuOpen: false }, () =>
-                            this.activateSession(session.id)
-                          )
-                        }
-                      >
-                        <span>{session.name}</span>
-                        <small>{summary.totalSolves} solves</small>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                      return (
+                        <button
+                          key={session.id}
+                          type="button"
+                          className={`history_session_option ${isActive ? "history_session_option_active" : ""}`}
+                          onClick={() =>
+                            this.setState({ historySessionMenuOpen: false }, () =>
+                              this.activateSession(session.id)
+                            )
+                          }
+                        >
+                          <span>{session.name}</span>
+                          <small>{summary.count} {summary.count === 1 ? "solve" : "solves"}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="history_solve_count">{solveCountLabel}</div>
             </div>
-            <div className="history_solve_count">{solveCountLabel}</div>
+            {undo && (
+              <div className="session_move_notice" role="status">
+                <span>Moved to {undo.name}</span>
+                <button type="button" onClick={() => this.moveSessionSolve(undo.solveId, undo.from, undo.to, true)}>Undo</button>
+                <button type="button" aria-label="Dismiss move notice" onClick={() => this.setState({ undoSessionMove: null })}>×</button>
+              </div>
+            )}
+            {this.state.sessionMove && <MoveSolveDialog candidate={this.state.sessionMove} sessions={openSessions}
+              onMove={this.moveSessionSolve} onClose={() => this.setState({ sessionMove: null })} />}
           </div>
           <div className="history_list">
             {recentSolves.length ? (
-              recentSolves.map((solve) => this.renderHistorySolve(solve, (activeSession && activeSession.solves) || []))
+              recentSolves.map((solve) => this.renderHistorySolve(solve, activeSession?.solves || [], openSessions.length > 1))
             ) : (
               <div className="empty_state_card">
                 <div className="placeholder_text">No solves in this session yet.</div>
@@ -8684,7 +8635,6 @@ class App extends React.Component {
             <div className="session_best_line">
               <span>Session best</span>
               <strong>{bestSingle === null ? "—" : this.convert_sec_to_format(bestSingle)}</strong>
-              {trendLabel === "Trending faster" ? <small>{trendLabel}</small> : null}
             </div>
              <div className="chart_card">
                <div className="chart_card_header">
@@ -8707,46 +8657,10 @@ class App extends React.Component {
                 <div className="empty_chart_state">Two successful solves needed.</div>
               )}
             </div>
-            <div className="chart_card">
-              <div className="chart_card_header">
-                <div>
-                  <div className="chart_card_title">Recent Comm History</div>
-                </div>
-                {recentCommHistory.length > 0 && <div className="section_meta">{recentCommHistory.length} tracked</div>}
-              </div>
-              {recentCommHistory.length ? (
-                <div className="stats_comm_list">
-                  {recentCommHistory.map((entry) => (
-                    <article key={`${entry.phase}-${entry.token}`} className="stats_comm_card">
-                      <div className="stats_comm_identity">
-                        <div className="stats_comm_title_row">
-                          <div className="stats_comm_token">{entry.token}</div>
-                          <div className={`stats_comm_phase stats_comm_phase_${entry.phase}`}>{entry.phase}</div>
-                        </div>
-                        <div className="stats_comm_meta">
-                          Seen {entry.count} {entry.count === 1 ? "time" : "times"}
-                          {entry.lastSeen ? ` • ${formatSydneyDateTime(entry.lastSeen)}` : ""}
-                        </div>
-                      </div>
-                      <div className="stats_comm_metrics">
-                        <div className="stats_comm_metric">
-                          <span>Recog</span>
-                          <strong>{this.formatInlineDuration(entry.avgRecog) || "--"}</strong>
-                        </div>
-                        <div className="stats_comm_metric">
-                          <span>Exec</span>
-                          <strong>{this.formatInlineDuration(entry.avgExec) || "--"}</strong>
-                        </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty_state_card">
-                  <div className="placeholder_text">No comms yet</div>
-                </div>
-              )}
-            </div>
+            <AttemptWindow solves={this.state.solves_stats} onOpen={this.openSolveDetails} />
+            <PractiseNext solves={this.state.solves_stats} observe={this.caseObservations}
+              records={this.state.algReviewAttemptRecords} onStart={this.startFocusedPractice} />
+            <CaseHistory solves={this.state.solves_stats} observe={this.caseObservations} title="Recent Comm History" />
           </section>
         );
       } else {
@@ -8773,32 +8687,9 @@ class App extends React.Component {
               <span>Latest attempt{latestSolve ? <small>{formatSydneyDateTime(latestSolve.date)}</small> : null}</span>
               <strong>{latestSessionTime}</strong>
             </div>
-            <section className="session_directory">
-              <div className="chart_card_header">
-                <h3 className="secondary_subtitle">Saved sessions</h3>
-                <span className="section_meta">{sessions.length} total</span>
-              </div>
-              {sessions.map((session) => {
-                const summary = this.getSessionSummary(session);
-                const isActive = session.id === this.state.activeSessionId;
-                return (
-                  <button
-                    key={session.id}
-                    type="button"
-                    className="session_choice"
-                    aria-current={isActive ? "true" : undefined}
-                    onClick={() => this.activateSession(session.id)}
-                  >
-                    <span>
-                      <strong>{session.name}</strong>
-                      <small>{summary.count} {summary.count === 1 ? "solve" : "solves"}{summary.latest ? ` · Latest ${this.formatSolveResultLabel(summary.latest)}` : ""}</small>
-                    </span>
-                    <span className="session_choice_status">{isActive ? "Active" : "Switch"}</span>
-                  </button>
-                );
-              })}
-              {!sessions.length ? <p className="secondary_caption">No sessions</p> : null}
-            </section>
+            <SessionDirectory sessions={sessions} activeId={this.state.activeSessionId}
+              getSummary={this.getSessionSummary} formatResult={this.formatSolveResultLabel}
+              onActivate={this.activateSession} onEdit={this.editSession} />
           </section>
         );
       }
@@ -8834,6 +8725,7 @@ class App extends React.Component {
               </div>
               <div className="section_meta">{practiceCompletedCount} completed</div>
             </div>
+            <PracticeScope value={practiceScope} onChange={(value) => this.setState({ practiceScope: value })} />
             <div className="stats_grid">
               <div className="stats_tile">
                 <span>Ao5</span>
@@ -8891,46 +8783,10 @@ class App extends React.Component {
                 <div className="empty_chart_state">Two successful solves needed.</div>
               )}
             </div>
-            <div className="chart_card">
-              <div className="chart_card_header">
-                <div>
-                  <div className="chart_card_title">Practise Comm History</div>
-                </div>
-                <div className="section_meta">{practiceRecentCommHistory.length ? `${practiceRecentCommHistory.length} tracked` : ""}</div>
-              </div>
-              {practiceRecentCommHistory.length ? (
-                <div className="stats_comm_list">
-                  {practiceRecentCommHistory.map((entry) => (
-                    <article key={`${entry.phase}-${entry.token}`} className="stats_comm_card">
-                      <div className="stats_comm_identity">
-                        <div className="stats_comm_title_row">
-                          <div className="stats_comm_token">{entry.token}</div>
-                          <div className={`stats_comm_phase stats_comm_phase_${entry.phase}`}>{entry.phase}</div>
-                        </div>
-                        <div className="stats_comm_meta">
-                          Seen {entry.count} {entry.count === 1 ? "time" : "times"}
-                          {entry.lastSeen ? ` | ${formatSydneyDateTime(entry.lastSeen)}` : ""}
-                        </div>
-                      </div>
-                      <div className="stats_comm_metrics">
-                        <div className="stats_comm_metric">
-                          <span>Recog</span>
-                          <strong>{this.formatInlineDuration(entry.avgRecog) || "--"}</strong>
-                        </div>
-                        <div className="stats_comm_metric">
-                          <span>Exec</span>
-                          <strong>{this.formatInlineDuration(entry.avgExec) || "--"}</strong>
-                        </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty_state_card">
-                  <div className="placeholder_text">No parsed comm times.</div>
-                </div>
-              )}
-            </div>
+            <AttemptWindow solves={practiceSolves} onOpen={this.openSolveDetails} />
+            <PractiseNext solves={practiceSolves} observe={this.caseObservations}
+              records={this.state.algReviewAttemptRecords} onStart={this.startFocusedPractice} scope={practiceScope} />
+            <CaseHistory solves={practiceSolves} observe={this.caseObservations} title="Practise Comm History" />
           </section>
         );
       } else if (practiceTab === "sessions") {
@@ -8985,7 +8841,7 @@ class App extends React.Component {
                 displayTimeMs={timerDisplayMs}
                 onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
                 onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
-                minStopDelayMs={350}
+                minStopDelayMs={350} finishing={this.state.finishingAttempt}
                 footer={
                   <div className="solve_metrics">
                     <div className="split_metric">
@@ -9026,7 +8882,7 @@ class App extends React.Component {
               displayTimeMs={timerDisplayMs}
               onStart={(timer_start) => this.handle_onStart_timer(timer_start)}
               onStop={(timer_finish) => this.handle_onStop_timer(timer_finish)}
-              minStopDelayMs={350}
+              minStopDelayMs={350} finishing={this.state.finishingAttempt}
               footer={
                 <div className="solve_metrics">
                   <div className="split_metric">
@@ -9339,9 +9195,11 @@ class App extends React.Component {
             onClose={this.state.backupBusy ? undefined : () => this.setState({ showBackupMenu: false })}>
             <div className="backup_rows">
               <button type="button" disabled={this.state.backupBusy} onClick={this.downloadLocalBackup}>Export backup</button>
+              <button type="button" disabled={this.state.backupBusy || !this.state.solves_stats.length}
+                onClick={this.downloadSessionCsv}>Export session CSV</button>
               <label className="backup_file_picker">
                 Restore backup
-                <input type="file" disabled={this.state.backupBusy} onChange={this.importSolveBackup} />
+                <input type="file" disabled={this.state.backupBusy} onChange={(event) => this.importSolveBackup(event, true)} />
               </label>
               <button type="button" className="backup_reset" disabled={this.state.backupBusy} onClick={this.resetLocalAppData}>Reset local data</button>
             </div>
@@ -9602,6 +9460,14 @@ class App extends React.Component {
                       </div>
                     ))}
                   </div>
+                  {this.state.selectedSolveDetails.recordingContext && (
+                    <RecordingSummary solve={this.state.selectedSolveDetails} />
+                  )}
+                  {isDnfValue(this.state.selectedSolveDetails.DNF) && (
+                    <DnfReview key={this.state.selectedSolveDetails.id || this.state.selectedSolveDetails.date}
+                      solve={this.state.selectedSolveDetails} onEdit={this.openSolveResultEditor}
+                      loadLibrary={() => getAlgLibraryEntries({ limit: 5000 })} />
+                  )}
                   <div className="solve_review_columns">
                     <div className="solve_reconstruction_box">
                       {[
@@ -9654,6 +9520,13 @@ class App extends React.Component {
                       {this.state.solveRecommendationLoading || this.state.solveRecommendation || this.state.solveRecommendationError ? (
                         <div className="solve_recommendation_box">
                           <div className="reconstruction_phase_title">Recommended Solve</div>
+                          {this.state.selectedSolveDetails.recordingContext?.settings ? (
+                            <label className="solve_recommendation_note">
+                              <input type="checkbox" checked={Boolean(this.state.recommendationUseCurrent)}
+                                onChange={this.changeRecommendationSettings} /> Use current settings
+                              {!this.state.recommendationUseCurrent && " · Showing as solved"}
+                            </label>
+                          ) : <div className="solve_recommendation_note">Original settings unavailable · Using current preferences</div>}
                           {this.state.solveRecommendationLoading && !this.state.solveRecommendation ? (
                             <div className="solve_recommendation_status">Calculating…</div>
                           ) : this.state.solveRecommendationError ? (
@@ -9735,7 +9608,7 @@ class App extends React.Component {
                                   </div>}
                                   {recommendation.parity && <div className="solve_recommendation_line">
                                     <span>Parity</span>
-                                    <strong>{recommendation.parity.target}</strong>
+                                    <strong>{recommendation.parity.target}{recommendation.parity.edgePartner && ` · UF ↔ ${recommendation.parity.edgePartner}`}</strong>
                                   </div>}
                                   {recommendation.solved === false ? (
                                     <div className="solve_recommendation_note solve_recommendation_error">
@@ -9750,6 +9623,8 @@ class App extends React.Component {
                       ) : null}
                     </div>
                   </div>
+                  <PractiseNext selected={this.state.selectedSolveDetails} solves={selectedSolveDetailsPool}
+                    records={this.state.algReviewAttemptRecords} observe={this.caseObservations} onStart={this.startFocusedPractice} />
                   <div className="solve_details_footer">
                     <button
                       type="button"
@@ -9826,9 +9701,17 @@ class App extends React.Component {
         )}
         {solveResultEditor ? (
           <Dialog title="Solve result"
-            onClose={() => { if (!solveResultSaving) this.setState({ solveResultEditor: null }); }}>
+            onClose={solveResultEditor.newAttempt || solveResultSaving ? undefined : () => this.setState({ solveResultEditor: null })}>
             <form onSubmit={this.saveSolveResultEditor}>
               <p className="dialog_description">{this.formatSolveResultLabel(solveResultEditor.solve)}</p>
+              {solveResultEditor.newAttempt && <p className="dialog_description">
+                {solveResultEditor.solve.manualResult ? "No solve turns were recorded. " : ""}
+                {solveResultEditor.newAttempt.RECORDING.warnings.join(" ")} Choose the result to save this time.
+              </p>}
+              {solveResultEditor.suggestion && solveResultEditor.result === "dnf" &&
+                solveResultEditor.category === solveResultEditor.suggestion.category &&
+                (!solveResultEditor.suggestion.stage || solveResultEditor.stage === solveResultEditor.suggestion.stage) &&
+                <p className="dialog_description">Save to confirm {solveResultEditor.suggestion.label}. The recording stays unchanged.</p>}
               <fieldset className="result_choices" disabled={solveResultSaving}>
                 <legend className="visually-hidden">Result</legend>
                 {[["ok", "OK"], ["plus2", "+2"], ["dnf", "DNF"]].map(([value, label]) => (
@@ -9858,8 +9741,11 @@ class App extends React.Component {
                 </label>
               )}
               <div className="dialog_actions">
-                <button type="button" disabled={solveResultSaving} onClick={() => this.setState({ solveResultEditor: null })}>Cancel</button>
-                <button type="submit" className="primary" disabled={solveResultSaving}>{solveResultSaving ? "Saving…" : "Save"}</button>
+                <button type="button" disabled={solveResultSaving} onClick={() => {
+                  if (solveResultEditor.newAttempt) this.safeRemoveLocalStorageItem("pendingResult");
+                  this.setState({ solveResultEditor: null });
+                }}>{solveResultEditor.newAttempt ? "Discard attempt" : "Cancel"}</button>
+                <button type="submit" className="primary" disabled={solveResultSaving || !solveResultEditor.result}>{solveResultSaving ? "Saving…" : "Save"}</button>
               </div>
             </form>
           </Dialog>

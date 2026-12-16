@@ -204,6 +204,14 @@ function swapPiecesAtStickers(slotMap, a, b) {
   return next;
 }
 
+function edgeHomesBeforeParity(slotMap, partner) {
+  // Parity is executed last. Trace each cubie to its pre-parity home,
+  // wherever it currently sits, including the reverse sticker of either edge.
+  const otherSide = rotateLeft(partner, 1);
+  const homes = { UF: partner, FU: otherSide, [partner]: "UF", [otherSide]: "FU" };
+  return Object.fromEntries(Object.entries(slotMap).map(([slot, home]) => [slot, homes[home] || home]));
+}
+
 function hasUnsolvedPieces(pieces, slotMap) {
   for (const piece of pieces) {
     if (!isPiecePermutationSolved(slotMap, piece)) {
@@ -349,8 +357,9 @@ function pickEdgeFlipLabelSticker(piece) {
   );
 }
 
-function pickCornerTwistLabelSticker(piece) {
-  return stickersForPiece(piece).find((sticker) => sticker[0] === "U" || sticker[0] === "D") || piece;
+function pickCornerTwistLabelSticker(piece, slotMap) {
+  // Direction is given by the location of the U/D sticker after tracing.
+  return stickersForPiece(piece).find((sticker) => /^[UD]/.test(slotMap[sticker])) || piece;
 }
 
 function pairTargets(targets) {
@@ -403,12 +412,14 @@ export function buildPieceRecommendation({
     isOrientationOnlyPiece(trace.remainingSlotMap, piece)
   );
 
-  const specialLabels = orientationOnlyPieces.map((piece) =>
-    stickerToLetter(
-      type === "edge" ? pickEdgeFlipLabelSticker(piece) : pickCornerTwistLabelSticker(piece),
+  const specialLabels = orientationOnlyPieces
+    .filter((piece) => !isSamePiece(piece, buffer))
+    .map((piece) => stickerToLetter(
+      type === "edge"
+        ? pickEdgeFlipLabelSticker(piece)
+        : pickCornerTwistLabelSticker(piece, trace.remainingSlotMap),
       letterPairs
-    )
-  );
+    ));
 
   return {
     ...trace,
@@ -434,15 +445,6 @@ export function buildRecommendedSolve(solveOrSetting = {}, maybeSettings = {}, o
   scrambleTokens.forEach((move) => applyMove(cube, move));
   const slotMap = buildSlotStickerMapFromState(cube.state);
 
-  const edges = buildPieceRecommendation({
-    slotMap,
-    pieces: reidEdgeOrder,
-    buffer: edgeBuffer,
-    letterPairs,
-    cycleBreakPreferences,
-    cycleBreakOverrides: cycleBreakOverrides.edges || [],
-    type: "edge",
-  });
   const corners = buildPieceRecommendation({
     slotMap,
     pieces: reidCornerOrder,
@@ -453,15 +455,23 @@ export function buildRecommendedSolve(solveOrSetting = {}, maybeSettings = {}, o
     type: "corner",
   });
 
-  const edgeParityTarget = oddParityTarget(edges.targets);
   const cornerParityTarget = oddParityTarget(corners.targets);
-  const parityTarget = cornerParityTarget || edgeParityTarget;
-  const hasParity = Boolean(edgeParityTarget || cornerParityTarget);
-  const edgePairs = pairTargets(withoutOddParityTarget(edges.targets));
+  const hasParity = cornerParityTarget !== null;
+  const parityEdge = settings.PARITY_EDGE_PARTNER === "UB" ? "UB" : "UR";
+  const edges = buildPieceRecommendation({
+    slotMap: hasParity ? edgeHomesBeforeParity(slotMap, parityEdge) : slotMap,
+    pieces: reidEdgeOrder,
+    buffer: edgeBuffer,
+    letterPairs,
+    cycleBreakPreferences,
+    cycleBreakOverrides: cycleBreakOverrides.edges || [],
+    type: "edge",
+  });
+  const edgePairs = pairTargets(edges.targets);
   const cornerPairs = pairTargets(withoutOddParityTarget(corners.targets));
   const edgePairTargets = [];
   const cornerPairTargets = [];
-  const edgeTargetDetails = withoutOddParityTarget(edges.targetDetails);
+  const edgeTargetDetails = edges.targetDetails;
   const cornerTargetDetails = withoutOddParityTarget(corners.targetDetails);
   for (let index = 0; index < edgeTargetDetails.length; index += 2) {
     edgePairTargets.push(edgeTargetDetails.slice(index, index + 2));
@@ -484,10 +494,11 @@ export function buildRecommendedSolve(solveOrSetting = {}, maybeSettings = {}, o
     twists,
     parity: hasParity
       ? {
-          target: parityTarget || "?",
-          edgeTarget: edgeParityTarget,
+          target: cornerParityTarget,
+          edgePartner: parityEdge,
+          edgeTarget: stickerToLetter(parityEdge, letterPairs),
           cornerTarget: cornerParityTarget,
-          label: `${parityTarget || "?"} Parity`,
+          label: `${cornerParityTarget} Parity`,
         }
       : null,
     cycleBreaks: {

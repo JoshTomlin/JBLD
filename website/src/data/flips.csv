@@ -45,7 +45,7 @@ LX,"[S' : [R' : [E , R2]] [R' F2 R , S']]",S' R' E R2 E' R2 F2 R S' R' F2 R S2,S
 LU,[M' : [R' E R : U'] [R E2 R' : U]],M' R' E R U' R' E' R2 E2 R' U R E2 R' M,Top-Side,
 LW,[M : [R' E R : U] [R E2 R' : U']],M R' E R U R' E' R2 E2 R' U' R E2 R' M',Top-Side,
 RJ,"[E' , L2'] [F2' , L' S L]",E' L2' E L2 F2' L' S L F2 L' S' L,Special,
-RT,"R2' E' [R S' R' , F2] R2 E'",R2' E' R S' R' F2 R S R' F2 R2 E',Special,
+RT,"R2' E' [R S' R' , F2] R2 E",R2' E' R S' R' F2 R S R' F2 R2 E,Special,
 RV,"[R: [E', R2']] [R B2' R', S']",R E' R2' E R2 B2' R' S' R B2 R' S,Special,
 RX,"[S' : [R: [E', R2']] [R B2' R', S']]",S' R E' R2' E R2 B2' R' S' R B2 R' S2,Special,
 RU,[M' : [R E' R' : U'] [R' E2 R : U]],M' R E' R' U' R E R2 E2 R U R' E2 R M,Top-Side,

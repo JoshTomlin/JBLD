@@ -25,10 +25,10 @@ function StepButton({ direction, comm, disabled, onClick }) {
   );
 }
 
-export function SolveReplay({ timeline, onClose }) {
+export function SolveReplay({ timeline, onClose, title = "Replay", initialPosition = 0 }) {
   const { scramble, moves, segments } = timeline;
   const total = moves.length;
-  const [position, setPosition] = useState(0);
+  const [position, setPosition] = useState(() => Math.max(0, Math.min(total, initialPosition)));
   const [animate, setAnimate] = useState(false);
   const [playing, setPlaying] = useState(false);
   const listRef = useRef(null);
@@ -80,7 +80,7 @@ export function SolveReplay({ timeline, onClose }) {
   const nextComm = segments[currentIndex + 1]?.start ?? total;
 
   return (
-    <Dialog title="Replay" className="solve_replay" onClose={onClose}>
+    <Dialog title={title} className="solve_replay" onClose={onClose}>
       <div className="replay_stage">
         <ReplayCube scramble={scramble} moves={moves} position={position} animate={animate} transitionMs={TURN_MS} />
       </div>

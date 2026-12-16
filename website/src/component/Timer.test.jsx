@@ -23,7 +23,7 @@ it("cancels a displaced or interrupted touch hold and starts on a stationary rel
   jest.useFakeTimers();
   try {
     const onStart = jest.fn();
-    render(<Timer displayTimeMs={4050} onStart={onStart} />);
+    const { unmount } = render(<Timer displayTimeMs={4050} onStart={onStart} />);
     const surface = screen.getByRole("button", { name: "Hold to start timer" });
     surface.setPointerCapture = jest.fn();
     const touch = (type, clientY = 120) => {
@@ -50,7 +50,39 @@ it("cancels a displaced or interrupted touch hold and starts on a stationary rel
     touch("pointerup", 121);
     expect(onStart).toHaveBeenCalledTimes(1);
     screen.getByRole("button", { name: "Stop timer" });
+    unmount();
   } finally {
+    jest.useRealTimers();
+  }
+});
+
+it("uses the stop event clock and blocks restart until final turns arrive", () => {
+  jest.useFakeTimers();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    const onStart = jest.fn();
+    const onStop = jest.fn();
+    const props = { onStart, onStop };
+    const { rerender, unmount } = render(<Timer {...props} />);
+    const surface = screen.getByRole("button");
+    const hold = () => {
+      fireEvent.keyDown(surface, { key: " " });
+      act(() => { jest.advanceTimersByTime(200); });
+      fireEvent.keyUp(surface, { key: " " });
+    };
+    hold();
+    clock.mockReturnValue(1743);
+    fireEvent.keyDown(surface, { key: " " });
+    expect(onStop).toHaveBeenCalledWith(1743);
+    rerender(<Timer {...props} finishing />);
+    hold();
+    expect(onStart).toHaveBeenCalledTimes(1);
+    rerender(<Timer {...props} />);
+    hold();
+    expect(onStart).toHaveBeenCalledTimes(2);
+    unmount();
+  } finally {
+    clock.mockRestore();
     jest.useRealTimers();
   }
 });

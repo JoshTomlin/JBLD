@@ -38,3 +38,17 @@ test("reason and stage round-trip independently of result status", () => {
   expect(formatDnfReason("Forgot Memo", "Edge")).toBe("Forgot Edge Memo");
   expect(formatDnfReason("", "Corner")).toBe("");
 });
+
+test("local text and CubeDB titles track penalties and manual corrections", () => {
+  const original = {
+    ...solve,
+    txt_solve: "42.83(17.10,25.73) 95%\n\nScramble:\nR",
+    link: "https://www.cubedb.net/?alg=R",
+    recordingContext: { parserVersion: "local-v2" },
+  };
+  const penalized = applySolveResult(original, "plus2");
+  const failed = applySolveResult(penalized, "dnf");
+  expect(failed.txt_solve.split("\n")[0]).toBe("DNF(42.83(17.10,25.73)) 95%");
+  expect(new URL(failed.link).searchParams.get("title")).toBe(failed.txt_solve.split("\n")[0]);
+  expect(applySolveResult(failed, "ok").txt_solve).toBe(original.txt_solve);
+});

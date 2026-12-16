@@ -35,7 +35,9 @@ The principal views are:
 
 ## Move capture and normalization
 
-Smart-cube adapters append moves and timestamps to the same arrays used by the timer. [`extractRecordedSolve.js`](../website/src/utils/extractRecordedSolve.js) separates scramble activity from post-start solve moves.
+The timer snapshots the attempt ID, session, mode, scramble, settings and first solve index on start. [`recording.js`](../website/src/utils/recording.js) keeps the stop time and, for GAN, the time of the last turn. A brief hold on restarting lets final cube events arrive. [`extractRecordedSolve.js`](../website/src/utils/extractRecordedSolve.js) keeps missing timestamps aligned to the original turns.
+
+The direct GAN path keeps the original move, serial number, available device and host clocks, receipt time, and mapping to expanded turns. It requests facelets at start and stop. Where available, snapshots are checked in the physical cube frame. Serial gaps, recovered events and inconsistent snapshots prompt a result check. Times without solve turns also open the result editor, with memo and execution left unmeasured.
 
 [`normalizeForOrientation`](../website/src/utils/localCommParser.js) converts the configured cube orientation to a common reference frame. It keeps separate representations where needed:
 
@@ -87,7 +89,9 @@ Unknown move tails are retained as explicit unknown records rather than silently
 
 [`solveRecommender.js`](../website/src/utils/solveRecommender.js) uses the scramble and solver settings; it does not infer the recommendation from the recorded execution.
 
-For edges and corners independently it:
+The recommender traces corners first. An unpaired corner reserves the configured edge swap for parity. The default is UF ↔ UR. An explicit UF ↔ UB choice is preserved for custom algorithms. It then traces edges with those two cubies assigned to their pre-parity homes.
+
+For each trace it:
 
 1. builds a sticker-slot map from the scrambled cube;
 2. follows the configured buffer to the next unsolved target;
@@ -95,9 +99,17 @@ For edges and corners independently it:
 4. selects a new cycle break when the buffer cycle closes before every piece is solved;
 5. accepts a user override when a different valid cycle break was used;
 6. identifies pieces whose permutation is solved but orientation is not;
-7. accounts for parity and groups the remaining targets into pairs.
+7. groups the memo targets into pairs and reports the parity corner separately.
 
 The returned model includes target details and the valid alternatives for each cycle break. The solve-details view highlights those breaks and rebuilds the remaining recommendation after a selection changes.
+
+New attempts use their saved settings for the initial recommendation. The current-settings toggle is a comparison. Cycle-break selections made in the recorded view are saved separately. A twist target is the slot containing the U or D sticker after tracing. The buffer is implicit.
+
+## DNF review
+
+[`dnfAnalysis.js`](../website/src/utils/dnfAnalysis.js) compares planned and recorded scrambles by cube state, checks the physical turn stream and examines remaining cycles, flips and twists. It declines to assign a repair to an unreliable recording or a recorded success. For each possible edit position, the state reached by the prefix and the state needed by the suffix determine the required effect. The search checks quarter-turn additions, deletions and replacements, then optionally looks up algorithms and alternates at recognised boundaries. Every offered edit must replay to a solved cube.
+
+The search displays up to 12 alternatives and limits interactive analysis to 1,500 quarter turns. Ambiguity stays visible. Only saving a suggestion in the result editor attaches a confirmation to the existing reason and stage. The recording is preserved.
 
 ## Persistence
 
@@ -114,9 +126,13 @@ Existing `localStorage` data is migrated into PGlite. Small settings and compact
 
 This browser database is the current source of truth. Clearing the application's site data removes it, so cross-device movement relies on the application's import and export tools.
 
-Existing practice history is migrated from `localStorage` on first startup. The browser database retains the complete history; the smaller recovery cache does not limit it. Pending practice saves keep a separate recovery snapshot until the database commits them. Backup version 3 exports and restores practice history alongside sessions, settings, and the algorithm library. Restoring an older backup preserves existing practice history; an explicit empty practice list clears it.
+[`sessionChanges.js`](../website/src/utils/sessionChanges.js) records operations against session and solve IDs. Startup applies queued operations to complete database history. The compact cache only supplies a temporary view. A normal switch changes the selected session ID. Adds, moves, edits and deletions update affected records. Pending changes remain in browser storage until a durable write succeeds. Explicit restore retains the bulk transaction. Sessions support names, tags and reversible archival. Moving a solve preserves its ID and timestamp.
+
+Practice saves use a separate recovery snapshot. Backup version 4 includes practice history, settings, library, memo scheduling, recent drill attempts and a paused review cursor with case references. Older files without a section retain that section on the device. Explicit empty practice or drill lists clear those histories. Resuming a review refreshes the queue from the library and keeps newer attempts. The device retains up to 1,000 algorithm attempts and 1,000 trace reads.
 
 Session statistics use the complete loaded history, including after the `localStorage` session cache is compacted. Ao5, Ao12, and Ao50 use the latest 5, 12, and 50 attempts respectively, including DNFs, and trim 5% at each end rounded up. A DNF remaining after trimming makes the average DNF. Session and practice means and memo/execution averages use successful attempts with finite values. Practice uses the same average calculations as normal sessions.
+
+[`practiceInsights.js`](../website/src/utils/practiceInsights.js) groups physical cases by phase, buffer and directed targets where available. The recent comparison covers two groups of ten attempts. The speed ranking takes up to 50 comparable recorded solves, compares median execution or between-comm gaps to peers and scales the excess by frequency and `n / (n + 5)`. A first turn has no preceding gap. Confirmed case misses, retries, peeks and trace errors contribute separate practice suggestions. A DNF alone does not identify a failed case.
 
 ## Algorithm library and review
 
@@ -130,6 +146,8 @@ The library pipeline:
 - stores editable entries in PGlite;
 - exports the current library as a workbook grouped by case type;
 - updates `last_seen_at` when a case appears in a solve or practice session.
+
+Bundled updates compare each field to its previous default. Personal edits, alternates and exposure dates survive an automatic refresh. The explicit reset remains available.
 
 Alg Review creates queues weighted towards older entries. Smart-cube moves are compared with the selected algorithm after accounting for cube orientation, commuting turns, slice pairs, and equivalent wide moves.
 

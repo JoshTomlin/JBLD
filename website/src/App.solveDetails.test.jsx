@@ -35,7 +35,7 @@ jest.mock("./utils/localDatabase", () => ({
   getAlgLibraryEntries: jest.fn(),
   getBackupAlgLibraryEntries: jest.fn(),
   restoreBackupToDatabase: jest.fn(() => Promise.resolve()),
-  persistDatasetToDatabase: jest.fn(() => Promise.resolve()),
+  persistSessionChangesToDatabase: jest.fn(() => Promise.resolve()),
   persistPracticeSolvesToDatabase: jest.fn(() => Promise.resolve()),
 }));
 
@@ -87,6 +87,7 @@ import {
   getAlgLibraryEntries,
   getBackupAlgLibraryEntries,
   restoreBackupToDatabase,
+  persistSessionChangesToDatabase,
   persistPracticeSolvesToDatabase,
 } from "./utils/localDatabase";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -1172,6 +1173,49 @@ describe("solve details view data", () => {
       .toEqual([instant, instant, instant, instant]);
   });
 
+  it("keeps the timer session and raw turns when a server save and later session refresh use a default session", () => {
+    const app = new App();
+    app.setState = (patch) => Object.assign(app.state, patch);
+    app.hasCloudSync = () => false;
+    app.markAlgLibraryCommsSeen = jest.fn();
+    app.sessionStorageCache = { activeSessionId: "now", sessions: [
+      { id: "original", name: "Local", solves: [{ id: "manual", manualResult: true, date: 100 }] },
+      { id: "now", name: "Current", solves: [] },
+    ] };
+    app.persistSessionStorage = (sessions, activeSessionId) => { app.sessionStorageCache = { sessions, activeSessionId }; };
+    const session = { id: 22, name: "Server", created_at: "2025-01-01", updated_at: "2025-01-02" };
+    const saved = { id: 7, date: "2025-01-02", solve: "F U", move_timeline: [], comm_stats: [] };
+    app.safelyStoreSolveResult({ session, saved_solve: saved }, {
+      LOCAL_SESSION_ID: "original", CUBE_OREINTATION: "yellow-green", SOLVE: "F U",
+      SOLVE_TIME_MOVES: "[0,0.42]", RECORDING: { startedAt: 200, attemptId: "attempt" },
+    });
+    app.applyServerSessions([{ ...session, solves: [saved] }]);
+    expect(app.state.activeSessionId).toBe("now");
+    const original = app.state.sessions.find((row) => row.id === "original");
+    expect(original.solves.map((row) => row.id)).toEqual(["manual", 7]);
+    expect(original.solves[1]).toMatchObject({
+      date: 200, cube_orientation: "yellow-green", recordingContext: { parserVersion: "server-v1", attemptId: "attempt" },
+      move_timeline: [{ notation: "F", index: 1, time_offset: 0 }, { notation: "U", index: 2, time_offset: 0.42 }],
+    });
+    expect(app.state.sessions.flatMap((row) => row.solves)).toHaveLength(2);
+  });
+
+  it("hydrates server detail without overwriting a result edited while the fetch was pending", async () => {
+    const app = new App();
+    app.setState = (patch) => Object.assign(app.state, patch);
+    app.scheduleSolveRecommendation = jest.fn();
+    app.loadSolveDetailsCommLibrary = jest.fn();
+    const timeline = [{ index: 1, notation: "R" }];
+    app.fetchSolveDetails = async () => ({ id: 1, DNF: false, time_solve: 5, move_timeline: timeline });
+    app.openSolveDetails({ id: "1", recordingContext: { attemptId: "keep" }, move_timeline: [] });
+    app.state.selectedSolveDetails = { ...app.state.selectedSolveDetails, DNF: true, dnf_reason: "Forgot Memo" };
+    await Promise.resolve();
+    expect(app.state.selectedSolveDetails).toMatchObject({
+      id: "1", DNF: true, dnf_reason: "Forgot Memo", recordingContext: { attemptId: "keep" }, move_timeline: timeline,
+    });
+    expect(app.state.loadingSolveDetails).toBe(false);
+  });
+
   it("filters drill stats by alg type before counting rusty algs", () => {
     const app = new App();
     const nowSpy = jest.spyOn(Date, "now").mockReturnValue(new Date("2026-07-15T00:00:00.000Z").getTime());
@@ -1587,6 +1631,9 @@ describe("solve details view data", () => {
     app.pauseDrillSession();
     const saved = JSON.parse(localStorage.getItem("algReviewProgress"));
     expect(saved.targetSelection).toEqual(edgeTargets);
+    expect(saved.attemptRecords).toBeUndefined();
+    saved.attemptRecords = [{ id: "old" }];
+    app.state.algReviewAttemptRecords = [{ id: "old" }, { id: "during-pause" }];
     if (kind === "legacy") delete saved.targetSelection;
     localStorage.setItem("algReviewProgress", JSON.stringify(saved));
     app.setState({
@@ -1598,6 +1645,7 @@ describe("solve details view data", () => {
 
     expect(app.hydrateAlgReviewProgressEntries).toHaveBeenCalled();
     expect(app.state.drillSessionActive).toBe(true);
+    expect(app.state.algReviewAttemptRecords.map((row) => row.id)).toEqual(["old", "during-pause"]);
     expect(app.state.drillCurrentEntry.memo_word).toBe("new");
     expect(app.state.drillQueue[0].memo_word).toBe("new");
     expect(app.state.drillLoading).toBe(false);
@@ -1997,6 +2045,146 @@ describe("practice history, backups and statistics", () => {
     getBackupAlgLibraryEntries.mockResolvedValue([{ id: "alg-1", case_code: "AB" }]);
   });
 
+  it("applies session creation, switching and early solves to all 251 records behind a compact cache", async () => {
+    const history = makeSolves(251, false);
+    const session = { id: "original", name: "Session 1", solves: history };
+    const app = createApp();
+    app.persistSessionStorage([session], session.id, { skipDatabaseMirror: true });
+    const summary = localStorage.getItem("sessions");
+    expect(JSON.parse(summary)[0].solves).toEqual([]);
+    const starting = createApp();
+    starting.handle_scramble = jest.fn();
+    starting.createSessionOnServer = jest.fn().mockResolvedValue(null);
+    let ready;
+    bootstrapLegacyStorageIntoDatabase.mockImplementationOnce(() => new Promise((resolve) => { ready = resolve; }));
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+    starting.localPersistenceReady = starting.bootstrapLocalPersistence();
+    starting.localDatabaseWritePromise = starting.localPersistenceReady;
+    await starting.startNewSession();
+    const newId = starting.state.activeSessionId;
+    starting.activateSession("original");
+    const early = { ...history[0], id: "early", date: 500 };
+    starting.updateActiveSessionSolves((solves) => [...solves, early]);
+    starting.activateSession(newId);
+    const delayed = { ...early, id: "delayed", date: 600 };
+    starting.updateActiveSessionSolves((solves) => [...solves, delayed], "original");
+    expect(localStorage.getItem("sessions")).toBe(summary);
+    expect(persistSessionChangesToDatabase).not.toHaveBeenCalled();
+    ready({ sessions: [session], activeSessionId: "original" });
+    await starting.localDatabaseWritePromise;
+    const restored = starting.ensureSessionStorage();
+    expect(restored.activeSessionId).toBe(newId);
+    expect(restored.sessions[0].solves).toEqual([...history, early, delayed]);
+    expect(restored.sessions[1].solves).toEqual([]);
+    expect(persistSessionChangesToDatabase).toHaveBeenCalledTimes(1);
+    const [operations] = persistSessionChangesToDatabase.mock.calls[0];
+    expect(operations.flatMap((change) => change.solves.map((item) => item.solve.id))).toEqual(["early", "delayed"]);
+    expect(operations.flatMap((change) => change.deletedSolveIds)).toEqual([]);
+    expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+  });
+
+  it("recovers failed appends and deletions on reopen and clears the journal only after a successful write", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const app = createApp();
+      const session = { id: "original", solves: makeSolves(251, false) };
+      const fresh = { ...session.solves[0], id: "new", date: 400 };
+      app.persistSessionStorage([session], session.id, { skipDatabaseMirror: true });
+      persistSessionChangesToDatabase.mockRejectedValueOnce(new Error("Write interrupted"));
+      app.updateActiveSessionSolves((solves) => [...solves.slice(1), fresh]);
+      await app.localDatabaseWritePromise;
+      expect(app.state.connectionNotice).toMatch(/queued/);
+      expect(JSON.parse(localStorage.getItem("sessionChangesPending"))[0].deletedSolveIds).toEqual(["solve-0"]);
+      bootstrapLegacyStorageIntoDatabase.mockResolvedValueOnce({ sessions: [session], activeSessionId: session.id });
+      bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+      const reopened = createApp();
+      await reopened.bootstrapLocalPersistence();
+      expect(reopened.ensureSessionStorage().activeSession.solves).toEqual([...session.solves.slice(1), fresh]);
+      expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps changes queued when loading fails and never writes partial history to the database", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const app = createApp();
+      const session = { id: "original", solves: makeSolves(251, false) };
+      app.persistSessionStorage([session], session.id, { skipDatabaseMirror: true });
+      const summary = localStorage.getItem("sessions");
+      bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(new Error("Opening failed"));
+      const starting = createApp();
+      starting.localPersistenceReady = starting.bootstrapLocalPersistence();
+      starting.localDatabaseWritePromise = starting.localPersistenceReady.catch(() => null);
+      await expect(starting.localPersistenceReady).rejects.toThrow("Opening failed");
+      starting.updateActiveSessionSolves((solves) => [...solves, { id: "new" }]);
+      await starting.persistPracticeSolves(makeSolves(1));
+      expect(persistSessionChangesToDatabase).not.toHaveBeenCalled();
+      expect(persistPracticeSolvesToDatabase).not.toHaveBeenCalled();
+      expect(localStorage.getItem("sessions")).toBe(summary);
+      expect(JSON.parse(localStorage.getItem("sessionChangesPending"))[0].solves[0].solve.id).toBe("new");
+      expect(JSON.parse(localStorage.getItem("practiceSolvesPending")).complete).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("renames, tags, filters and archives a session without losing its solves", () => {
+    const app = createApp();
+    const sessions = [
+      { id: "a", name: "Morning", solves: makeSolves(3, false) },
+      { id: "b", name: "Evening", solves: [] },
+    ];
+    app.persistSessionStorage(sessions, "a", { skipDatabaseMirror: true });
+    app.setState({ activeView: "sessions", sessions, activeSessionId: "a", solves_stats: sessions[0].solves });
+    const view = render(app.desktop_layout());
+    fireEvent.click(view.getByRole("button", { name: "Edit session Morning" }));
+    const dialog = within(view.getByRole("dialog", { name: "Edit session" }));
+    fireEvent.change(dialog.getByLabelText("Session name"), { target: { value: "Competition" } });
+    fireEvent.change(dialog.getByLabelText(/Tags/), { target: { value: "speed, blind, speed" } });
+    fireEvent.click(dialog.getByLabelText("Archive session"));
+    fireEvent.click(dialog.getByRole("button", { name: "Save changes" }));
+    view.rerender(app.desktop_layout());
+    expect(app.state.activeSessionId).toBe("b");
+    expect(app.state.sessions[0]).toMatchObject({
+      name: "Competition", tags: ["speed", "blind"], archived: true, solves: sessions[0].solves,
+    });
+    fireEvent.change(view.getByLabelText("Filter sessions by tag"), { target: { value: "speed" } });
+    expect(view.queryByRole("button", { name: "Edit session Evening" })).toBeNull();
+    fireEvent.click(view.getByText("Archived (1)"));
+    fireEvent.click(view.getByText("Unarchive"));
+    expect(app.state.sessions[0].archived).toBe(false);
+    expect(app.state.sessions[0].solves).toBe(sessions[0].solves);
+  });
+
+  it("moves a solve chronologically, then undoes the move without reverting a later result edit", () => {
+    const app = createApp();
+    const [first, selected, last] = makeSolves(3, false);
+    const sessions = [
+      { id: "a", name: "Morning", solves: [selected] },
+      { id: "b", name: "Evening", solves: [first, last] },
+    ];
+    app.persistSessionStorage(sessions, "a", { skipDatabaseMirror: true });
+    app.setState({ activeView: "history", sessions, activeSessionId: "a", solves_stats: [selected] });
+    const view = render(app.desktop_layout());
+    fireEvent.click(view.getByRole("button", { name: /Move solve .* to another session/ }));
+    view.rerender(app.desktop_layout());
+    const dialog = within(view.getByRole("dialog", { name: "Move solve" }));
+    fireEvent.change(dialog.getByLabelText("Destination session"), { target: { value: "b" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Move solve" }));
+    view.rerender(app.desktop_layout());
+    expect(app.state.activeSessionId).toBe("a");
+    expect(app.state.sessions[0].solves).toEqual([]);
+    expect(app.state.sessions[1].solves).toEqual([first, selected, last]);
+    const edited = { ...selected, DNF: true, dnf_reason: "Wrong Memo" };
+    app.updateActiveSessionSolves(() => [first, edited, last], "b");
+    fireEvent.click(view.getByRole("button", { name: "Undo" }));
+    expect(app.state.sessions[0].solves).toEqual([edited]);
+    expect(app.state.sessions[1].solves).toEqual([first, last]);
+    expect(app.state.undoSessionMove).toBeNull();
+  });
+
   it("shows the first scramble while storage opens and preserves it after startup", async () => {
     const app = createApp();
     let finishStartup;
@@ -2092,6 +2280,8 @@ describe("practice history, backups and statistics", () => {
     const app = createApp();
     const solves = makeSolves(450);
     await app.persistPracticeSolves(solves);
+    app.state.algReviewAttemptRecords = [{ id: "edge-1", matched: false, retries: 2 }];
+    app.state.algReviewProgress = { currentIndex: 0, queue: [{ id: "edge-ab", piece_type: "edge", case_code: "AB" }] };
     app.downloadBlobFile = jest.fn();
     await app.exportSolveBackup();
     const blob = app.downloadBlobFile.mock.calls[0][0];
@@ -2101,7 +2291,7 @@ describe("practice history, backups and statistics", () => {
       reader.readAsText(blob);
     });
     const backup = JSON.parse(text);
-    expect(backup.version).toBe(3);
+    expect(backup.version).toBe(4);
     expect(backup.practiceSolves).toEqual(solves);
     expect(backup.algLibrary.entries).toHaveLength(1);
 
@@ -2109,6 +2299,8 @@ describe("practice history, backups and statistics", () => {
     const restored = createApp();
     await restored.importSolveBackup({ target: { files: [{ name: "backup.json", text: async () => text }] } });
     expect(restored.state.practiceSolves).toEqual(solves);
+    expect(restored.state.algReviewAttemptRecords).toEqual(app.state.algReviewAttemptRecords);
+    expect(restored.state.algReviewProgress.queue).toEqual(app.state.algReviewProgress.queue);
     expect(restoreBackupToDatabase).toHaveBeenCalledWith(expect.objectContaining({ practiceSolves: solves }), expect.any(Function));
     expect(restored.state.connectionNotice).toMatch(/Backup restored/);
   });
@@ -2225,6 +2417,97 @@ describe("practice history, backups and statistics", () => {
     expect(visibleValues(app, ".breakdown_card")).toMatchObject({ "Memo Avg": "6.38", "Exec Avg": "19.13" });
   });
 
+  it("filters practise stats by mode and keeps all DNFs visible in recent attempts", () => {
+    const app = createApp();
+    const attempts = makeSolves(10);
+    attempts[8].DNF = true;
+    app.setState({ activeView: "practice", practiceTab: "stats", practiceSolves: attempts });
+    const view = render(app.desktop_layout());
+    const marks = () => within(view.getByRole("region", { name: "Recent attempts" }));
+    expect(marks().getByText("9/10 successful")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Edges" }));
+    view.rerender(app.desktop_layout());
+    expect(marks().getByText("4/5 successful")).toBeTruthy();
+    expect(marks().getByRole("button", { name: /DNF/ })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Corners" }));
+    view.rerender(app.desktop_layout());
+    expect(marks().getByText("5/5 successful")).toBeTruthy();
+    expect(app.state.practiceSolves).toEqual(attempts);
+  });
+
+  it("opens one focused drill with the user's alternate and preserves the paused queue and filters", async () => {
+    const app = createApp();
+    const solves = makeSolves(3, false);
+    const paused = { queue: [{ id: "saved" }], currentIndex: 0 };
+    const entry = { id: "edge-ab", piece_type: "edge", case_code: "AB", alg: "R U", alternate_algs: ["U R"] };
+    app.loadAllLibraryEntries = jest.fn(async () => [entry]);
+    app.setState({ activeView: "stats", solves_stats: solves, algReviewProgress: paused,
+      algReviewGroup: "Custom", drillTargetsByType: { edge: { selectedStickers: ["UB"] } } });
+    localStorage.setItem("algReviewProgress", JSON.stringify(paused));
+    const view = render(app.desktop_layout());
+    fireEvent.click(view.getByRole("button", { name: "Drill Edge AB" }));
+    await waitFor(() => expect(app.state.drillSessionActive).toBe(true));
+    expect(app.state.drillQueue).toEqual([entry]);
+    app.toggleAlgReviewPeek();
+    app.toggleAlgReviewPeek();
+    app.advanceDrillSession({ skipped: true });
+    expect(app.state.algReviewAttemptRecords[0]).toMatchObject({ mode: "alg-review", peeked: true, skipped: true });
+    expect(app.state.algReviewProgress).toEqual(paused);
+    expect(JSON.parse(localStorage.getItem("algReviewProgress"))).toEqual(paused);
+    expect(app.state.algReviewGroup).toBe("Custom");
+    expect(app.state.drillTargetsByType.edge.selectedStickers).toEqual(["UB"]);
+  });
+
+  it("launches the exact Memo deck from the selected solve and closes the dialog", async () => {
+    const app = createApp();
+    const [solve] = makeSolves(1, false);
+    const entry = { id: "edge-ab", piece_type: "edge", case_code: "AB", memo_word: "Abbey" };
+    app.loadAllLibraryEntries = jest.fn(async () => [{ ...entry, piece_type: "corner", id: "corner-ab" }, entry]);
+    app.setState({ activeView: "solve", selectedSolveDetails: solve, showLastSolveDetails: true });
+    const view = render(app.desktop_layout());
+    const details = within(view.getByRole("dialog", { name: "Solve details" }));
+    fireEvent.click(details.getByRole("button", { name: "Memo Edge AB" }));
+    await waitFor(() => expect(app.state.activeView).toBe("drill"));
+    expect(app.state).toMatchObject({ drillMode: "memo", focusedMemo: entry, showLastSolveDetails: false });
+  });
+
+  it.each([["next", 3], ["current", 1]])("keeps overlapping Flow %s prompt time out of recognition", (display, lead) => {
+    const app = createApp();
+    const entries = ["AB", "CD"].map((code) => ({ id: code, case_code: code, piece_type: "edge", memo_word: code }));
+    app.markAlgLibraryCommsSeen = jest.fn();
+    app.getCompletedDrillComm = jest.fn((moves) => moves.length % 2 ? null : {
+      phase: "edge", parse_text: moves.length === 2 ? "AB" : "CD", alg: "R U",
+    });
+    app.setState({ ...app.drillQueueState(entries), drillMode: "memo-flow", drillDisplayMode: display,
+      drillPromptStartedAt: 1000, drillCurrentRetryCount: 1 });
+    const now = jest.spyOn(Date, "now");
+    try {
+      const moves = [];
+      [2000, 4000, 5000, 6500].forEach((time, i) => {
+        now.mockReturnValue(time);
+        moves.push(i % 2 ? "U" : "R");
+        app.handleDrillMoveStream(moves);
+      });
+      expect(app.state.algReviewAttemptRecords).toMatchObject([
+        { caseCode: "AB", retries: 1, mode: "memo-flow", flowDisplay: display, recogTime: null, promptLeadTime: 1, execTime: 2 },
+        { caseCode: "CD", retries: 0, mode: "memo-flow", flowDisplay: display, recogTime: null, promptLeadTime: lead, execTime: 1.5 },
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps trace reads and algorithm attempts on separate retention limits", () => {
+    const app = createApp();
+    const algorithms = Array.from({ length: 1000 }, (_, i) => ({ id: i, caseCode: "AB", mode: "alg-review" }));
+    app.setState({ algReviewAttemptRecords: algorithms });
+    app.recordTraceReads(Array.from({ length: 1001 }, (_, i) => ({ mode: "trace", sticker: i === 0 ? "RF" : "FR" })));
+    const saved = JSON.parse(localStorage.getItem("algReviewAttemptRecords"));
+    expect(saved).toHaveLength(2000);
+    expect(saved.slice(0, 1000)).toEqual(algorithms);
+    expect(saved.slice(1000).every((read) => read.mode === "trace" && read.sticker === "FR")).toBe(true);
+  });
+
   it("uses the last five practice attempts including DNFs and waits for five attempts", () => {
     const app = createApp();
     app.state.activeView = "practice";
@@ -2234,7 +2517,12 @@ describe("practice history, backups and statistics", () => {
     app.state.practiceSolves = makeSolves(6);
     app.state.practiceSolves[5].DNF = "true";
     expect(visibleValues(app, ".stats_tile").Ao5).toBe("4.00");
-    app.state.practiceSolves[4].DNF = true;
+    const beforeEdit = app.state.practiceSolves;
+    app.practiceStorageHydrated = true;
+    app.practiceSolvesCache = beforeEdit;
+    app.updateSolveRecord(beforeEdit[4], (solve) => ({ ...solve, DNF: true }));
+    expect(beforeEdit[4].DNF).toBe(false);
+    expect(app.state.practiceSolves[4].DNF).toBe(true);
     expect(visibleValues(app, ".stats_tile").Ao5).toBe("DNF");
   });
 });
@@ -2255,6 +2543,132 @@ describe("history result controls", () => {
     app.persistPracticeSolves = jest.fn((solves) => { records = solves; app.practiceSolvesCache = solves; });
     return { app, solve, records: () => records };
   };
+
+  it.each([["ok", 5, false], ["plus2", 7, false], ["dnf", 5, true]])(
+    "requires a manual outcome and saves %s with unmeasured splits", async (result, time, dnf) => {
+      jest.useFakeTimers();
+      try {
+        const { app, records } = setup();
+        app.state.activeSessionId = "before";
+        app.state.solveScramble = "R U";
+        app.handle_scramble = jest.fn();
+        app.handle_onStart_timer(1000);
+        app.state.activeSessionId = "after";
+        app.state.solveScramble = "F D";
+        app.handle_onStop_timer(6000);
+        jest.runOnlyPendingTimers();
+        expect(app.state.solveResultEditor.result).toBe("");
+        expect(records()).toHaveLength(1);
+        app.updateSolveResultEditor({ result });
+        await app.saveSolveResultEditor({ preventDefault: jest.fn() });
+        expect(app.updateActiveSessionSolves).toHaveBeenCalledWith(expect.any(Function), "before");
+        expect(records()).toHaveLength(2);
+        expect(records()[1]).toMatchObject({
+          manualResult: true, scramble: "R U", memo_time: null, exe_time: null, time_solve: time, DNF: dnf,
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it("freezes the session, settings and mode while accepting a final GAN turn exactly once", () => {
+    jest.useFakeTimers();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(500);
+    try {
+      const { app } = setup();
+      Object.assign(app.state, { activeView: "solve", activeSessionId: "before", solveScramble: "U", gan: true });
+      app.state.parse_settings.PARITY_EDGE_PARTNER = "UR";
+      app.handle_scramble = jest.fn();
+      app.handle_parse_solve = jest.fn();
+      app.newMovesNotation("U", { serial: 255 });
+      expect(app.handle_onStart_timer(1000)).toBe(true);
+      app.handle_onStop_timer(6000);
+      app.handle_onStop_timer(6000);
+      expect(app.handle_onStart_timer(6070)).toBe(false);
+      app.state.parse_settings.PARITY_EDGE_PARTNER = "UB";
+      Object.assign(app.state, { activeView: "practice", activeSessionId: "after" });
+      clock.mockReturnValue(6080);
+      app.newMovesNotation("U'", { serial: 0 });
+      jest.advanceTimersByTime(401);
+      expect(app.handle_parse_solve).toHaveBeenCalledTimes(1);
+      expect(app.handle_parse_solve.mock.calls[0][0]).toMatchObject({
+        SOLVE: "U'", SCRAMBLE: "U", PARITY_EDGE_PARTNER: "UR", PRACTICE_MODE: false,
+        LOCAL_SESSION_ID: "before", RECORDING: { stoppedAt: 6000, finishedAt: 6080, warnings: [] },
+      });
+      expect(app.handle_onStart_timer(6500)).toBe(true);
+    } finally {
+      clock.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it("recovers a pending manual time and handles interrupted remote requests locally, once", async () => {
+    localStorage.clear();
+    const { app } = setup();
+    const setting = { ATTEMPT_ID: "manual", LOCAL_SESSION_ID: "one", SOLVE: "", TIME_SOLVE: "4.14", MEMO: null,
+      RECORDING: { attemptId: "manual", parserVersion: "manual-v1", warnings: [] } };
+    app.askForAttemptResult(setting);
+    const reopened = setup().app;
+    const session = { id: "one", solves: [{ id: "already-saved" }] };
+    reopened.ensureSessionStorage = () => ({ activeSessionId: "one", sessions: [session] });
+    reopened.runLocalParse = jest.fn();
+    localStorage.setItem("pendingParse:pending", JSON.stringify({ ...setting, ATTEMPT_ID: "pending" }));
+    localStorage.setItem("pendingParse:old", JSON.stringify({ ...setting, ATTEMPT_ID: "already-saved" }));
+    reopened.recoverUnfinishedResults();
+    expect(reopened.state.solveResultEditor.solve).toMatchObject({ time_solve: 4.14, manualResult: true });
+    expect(reopened.runLocalParse).toHaveBeenCalledTimes(1);
+    reopened.updateSolveResultEditor({ result: "ok" });
+    await reopened.saveSolveResultEditor({ preventDefault: jest.fn() });
+    expect(localStorage.getItem("pendingResult")).toBeNull();
+    expect(localStorage.getItem("pendingParse:pending")).toBeNull();
+    expect(localStorage.getItem("pendingParse:old")).toBeNull();
+  });
+
+  it("keeps the paused queue intact until restored case references resolve", async () => {
+    const { app } = setup();
+    app.state.algReviewProgress = { queue: [{ piece_type: "edge", case_code: "AB" }], currentIndex: 0 };
+    app.hydrateAlgReviewProgressEntries = async (p) => p;
+    await app.resumeAlgReviewProgress();
+    expect(app.state.drillSessionActive).toBe(false);
+    expect(app.state.algReviewProgress.queue[0].case_code).toBe("AB");
+    expect(app.state.drillLoading).toBe(false);
+  });
+
+  it("discards only abandoned or drill turns when switching views", () => {
+    const { app } = setup();
+    app.state.activeView = "solve";
+    app.state.cube_moves = ["R"];
+    app.recordingEvents = [{ move: "R" }];
+    app.componentDidUpdate({}, { ...app.state, activeView: "drill" });
+    expect(app.state.cube_moves).toEqual([]);
+    expect(app.recordingEvents).toEqual([]);
+    app.state.finishingAttempt = true;
+    app.state.cube_moves = ["U"];
+    app.componentDidUpdate({}, { ...app.state, activeView: "drill" });
+    expect(app.state.cube_moves).toEqual(["U"]);
+  });
+
+  it("uses original buffers for recommendations unless current settings are requested", () => {
+    jest.useFakeTimers();
+    try {
+      const { app } = setup();
+      const solve = { scramble: "U", cube_orientation: "white-green",
+        recordingContext: { settings: { PARITY_EDGE_PARTNER: "UR", CORNER_BUFFER: "UBR" } } };
+      app.state.parse_settings = { ...app.state.parse_settings, PARITY_EDGE_PARTNER: "UB", CUBE_OREINTATION: "red-blue" };
+      app.scheduleSolveRecommendation(solve);
+      jest.runOnlyPendingTimers();
+      expect(buildRecommendedSolve).toHaveBeenLastCalledWith(solve, solve.recordingContext.settings, expect.any(Object));
+      app.scheduleSolveRecommendation(solve, {}, true);
+      jest.runOnlyPendingTimers();
+      expect(buildRecommendedSolve).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cube_orientation: "red-blue" }),
+        expect.objectContaining({ PARITY_EDGE_PARTNER: "UB" }), expect.any(Object)
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it.each([false, true])("annotates history without opening details (practice=%s)", async (practice) => {
     const { app, solve, records } = setup(practice);
@@ -2323,6 +2737,25 @@ describe("history result controls", () => {
     app.updateSolveResultEditor({ result: "ok" });
     await app.saveSolveResultEditor({ preventDefault: jest.fn() });
     expect(records()[0]).toMatchObject({ DNF: false, dnf_reason: "", time_solve: 42.83 });
+  });
+
+  it.each([false, true])("keeps a replay suggestion separate until confirmed (practice=%s)", async (practice) => {
+    const { app, solve, records } = setup(practice);
+    const confirmation = { version: 1, turnNumber: 25, remove: ["R'"], insert: ["R"] };
+    const suggestion = { category: "Wrong Exec", stage: "", label: "Turn 25", confirmation };
+    app.openSolveResultEditor(solve, suggestion);
+    expect(app.state.solveResultEditor.category).toBe("Wrong Exec");
+    expect(solve.dnf_confirmation).toBeUndefined();
+    expect(solve.dnf_reason).toBeUndefined();
+    await app.saveSolveResultEditor({ preventDefault: jest.fn() });
+    expect(records()[0]).toMatchObject({ DNF: true, dnf_reason: "Wrong Exec", dnf_confirmation: confirmation });
+
+    app.openSolveResultEditor(records()[0]);
+    app.updateSolveResultEditor({ category: "Forgot Memo", stage: "Edge" });
+    await app.saveSolveResultEditor({ preventDefault: jest.fn() });
+    expect(records()[0]).toMatchObject({ DNF: true, dnf_reason: "Forgot Edge Memo", dnf_confirmation: null });
+    app.openSolveResultEditor(records()[0], suggestion);
+    expect(app.state.solveResultEditor).toMatchObject({ category: "Forgot Memo", stage: "Edge", suggestion: null });
   });
 
   it("keeps the editor open until its result write finishes", async () => {

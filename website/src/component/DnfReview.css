@@ -1,0 +1,31 @@
+.dnf_review {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.dnf_review h3 { margin: 0; font: 600 15px/1.4 var(--ui-font); color: var(--text); }
+.dnf_review p, .dnf_finish dd { margin: 0; color: var(--text-dim); }
+.dnf_review .dnf_saved { color: var(--warn); }
+.dnf_header, .dnf_actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dnf_header { justify-content: space-between; }
+.dnf_review button, .dnf_review select {
+  padding: 6px 10px;
+  min-height: 36px;
+  color: var(--text-soft);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+.dnf_review button:enabled:hover { border-color: var(--accent); }
+.dnf_review select { width: 100%; min-width: 0; }
+.dnf_header button { padding-inline: 2px; background: transparent; border-color: transparent; }
+.dnf_header button, .dnf_actions button:nth-child(2), .dnf_library { color: var(--accent); }
+.dnf_review .dnf_library { justify-self: start; }
+.dnf_finish summary { color: var(--text-soft); cursor: pointer; padding-block: 6px; }
+.dnf_finish dl { display: grid; margin: 0; gap: 4px; }
+.dnf_finish dt { font-weight: 500; }

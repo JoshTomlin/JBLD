@@ -7,7 +7,7 @@ function isCubeState(facelets) {
   );
 }
 
-export function subscribeGanCube(cube, onEvent) {
+export function subscribeGanCube(cube, onEvent, onSnapshot) {
   let resolveReady, rejectReady;
   const ready = new Promise((resolve, reject) => {
     resolveReady = resolve;
@@ -49,6 +49,8 @@ export function subscribeGanCube(cube, onEvent) {
           onEvent(event);
           // A device can disconnect in the same burst as its first state.
           Promise.resolve().then(() => { if (!closed) resolveReady(); });
+        } else if (verified && event.type === "FACELETS" && isCubeState(event.facelets)) {
+          onSnapshot?.(event);
         } else if (verified && event.type === "MOVE") {
           onEvent(event);
         }

@@ -154,18 +154,20 @@ function MemoCard({ card, entries, settings, onRate, onSaveWord, onReplace }) {
   );
 }
 
-function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onReplace }) {
+function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onReplace, focus }) {
   const cards = useMemo(() => {
     const pairs = exercise === "trace"
       ? { edge: getTracePairs("edge", settings), corner: getTracePairs("corner", settings) } : {};
-    return buildMemoDeck(entries, pieceType, exercise, pairs);
-  }, [entries, settings, pieceType, exercise]);
+    const deck = buildMemoDeck(entries, pieceType, exercise, pairs);
+    // Keep all valid answers and the existing review key for shared reverse cues.
+    return focus ? deck.filter((c) => c.mappings.some((m) => m.entry.id === focus.id)) : deck;
+  }, [entries, settings, pieceType, exercise, focus]);
   const [reviews, setReviews] = useState(readMemoReviews);
   const [retries, setRetries] = useState({});
   const [turn, setTurn] = useState(0);
   const [extra, setExtra] = useState(false);
   const [writeFailed, setWriteFailed] = useState(false);
-  const [selected, setSelected] = useState(() => nextMemoCard(cards, reviews, {}, 0));
+  const [selected, setSelected] = useState(() => focus ? cards[0] : nextMemoCard(cards, reviews, {}, 0));
   const card = selected && cards.find((candidate) => candidate.direction === selected.direction &&
     candidate.mappings.some((m) => m.entry.id === selected.mappings[0].entry.id));
 
@@ -185,7 +187,9 @@ function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onRep
     else pending[card.key] = turn + (rating === "missed" ? 3 : 5);
     setRetries(pending);
     setTurn(turn + 1);
-    setSelected(nextMemoCard(cards, updated, pending, turn + 1, card, { extra }));
+    const next = focus && turn === 0 && cards.length > 1 ? cards[1] :
+      nextMemoCard(cards, updated, pending, turn + 1, card, { extra });
+    setSelected(next);
   }
 
   return (
@@ -207,8 +211,9 @@ function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onRep
 }
 
 const defaultSettings = {};
-export default function MemoPractice({ settings = defaultSettings, loadEntries, onSaveWord, onOpenAudit, auditOpen = false }) {
-  const [pieceType, setPieceType] = useState("all");
+export default function MemoPractice({ settings = defaultSettings, loadEntries, onSaveWord, onOpenAudit, auditOpen = false,
+  focus = null, onClearFocus }) {
+  const [pieceType, setPieceType] = useState(focus?.piece_type || "all");
   const [exercise, setExercise] = useState("mixed");
   const [entries, setEntries] = useState(null);
   const [error, setError] = useState("");
@@ -223,12 +228,15 @@ export default function MemoPractice({ settings = defaultSettings, loadEntries, 
     return () => { active = false; };
   }, [loadEntries, auditOpen, attempt]);
 
-  const sessionKey = JSON.stringify([pieceType, exercise, settings.LETTER_PAIRS_DICT,
+  const sessionKey = JSON.stringify([pieceType, exercise, focus?.id, settings.LETTER_PAIRS_DICT,
     settings.CORNER_BUFFER, settings.EDGES_BUFFER, settings.CUBE_OREINTATION]);
   return (
     <section className="memo_practice" aria-label="Memo practice">
+      {focus && <button type="button" className="memo_link" onClick={onClearFocus}>
+        Reviewing {focus.case_code} · Return to full deck
+      </button>}
       <div className="memo_controls">
-        <label>Pieces<select value={pieceType} onChange={(e) => setPieceType(e.target.value)}>
+        <label>Pieces<select value={pieceType} onChange={(e) => { if (focus) onClearFocus(); setPieceType(e.target.value); }}>
           <option value="all">Edges &amp; corners</option><option value="edge">Edges</option><option value="corner">Corners</option>
         </select></label>
         <label>Exercise<select value={exercise} onChange={(e) => setExercise(e.target.value)}>
@@ -237,7 +245,7 @@ export default function MemoPractice({ settings = defaultSettings, loadEntries, 
       </div>
       {error ? <p role="alert">{error} <button type="button" className="memo_link" onClick={() => setAttempt(attempt + 1)}>Retry</button></p>
         : !entries ? <p role="status">Loading memo words…</p>
-        : <MemoSession key={sessionKey} entries={entries} settings={settings} pieceType={pieceType}
+        : <MemoSession key={sessionKey} entries={entries} settings={settings} pieceType={pieceType} focus={focus}
           exercise={exercise} onSaveWord={onSaveWord} onReplace={(saved) =>
             setEntries((rows) => rows.map((row) => row.id === saved.id ? saved : row))} />}
       <button type="button" className="memo_link memo_audit_link" onClick={onOpenAudit}>Memo audit</button>

@@ -233,3 +233,26 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   fireEvent.click(screen.getByRole("button", { name: "Restart" }));
   expect(screen.getByRole("button", { name: "Start timed" })).toBeTruthy();
 });
+
+it("drills the stickers of a selected piece and records corrected, revealed, and first-try reads", () => {
+  const onReads = jest.fn();
+  const random = jest.spyOn(Math, "random").mockReturnValue(0);
+  render(<TracePractice focus={{ pieceType: "edge", sticker: "FR" }} onReads={onReads} />);
+  const first = currentSlot();
+  expect(["FR", "RF"]).toContain(first);
+  tapLetter("A");
+  tapLetter("B");
+  tapLetter(answer());
+  expect(onReads.mock.calls[0][0][0]).toMatchObject({
+    mode: "trace", exercise: "identify", pieceType: "edge", sticker: first, matched: false,
+    firstError: "A", revealed: false, skipped: false,
+  });
+  expect(currentSlot()).toBe(first);
+  random.mockReturnValue(0.99);
+  fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(onReads.mock.calls[1][0][0]).toMatchObject({ firstError: null, revealed: true, skipped: true, matched: false });
+  expect(currentSlot()).toBe(first === "FR" ? "RF" : "FR");
+  tapLetter(answer());
+  expect(onReads.mock.calls[2][0][0]).toMatchObject({ firstError: null, revealed: false, skipped: false, matched: true });
+});
