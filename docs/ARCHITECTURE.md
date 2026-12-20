@@ -122,13 +122,17 @@ The search displays up to 12 alternatives and limits interactive analysis to 1,5
 - algorithm-library entries and last-seen dates;
 - complete practice-attempt records, including practice type, reconstruction, move timings, and DNF notes.
 
-Existing `localStorage` data is migrated into PGlite. Small settings and compact recovery caches remain in `localStorage`, while larger solve history lives in the database.
+JBLD imports existing `localStorage` history into PGlite before reclaiming space. After a successful load or save it keeps small startup previews alongside settings. The session preview switches to session metadata above 250 solves or 262,144 characters. The practice preview holds the most recent complete attempts that fit within 300 records and 262,144 characters. The active session and the solves used for averages no longer need duplicate copies.
 
 This browser database is the current source of truth. Clearing the application's site data removes it, so cross-device movement relies on the application's import and export tools.
 
-[`sessionChanges.js`](../website/src/utils/sessionChanges.js) records operations against session and solve IDs. Startup applies queued operations to complete database history. The compact cache only supplies a temporary view. A normal switch changes the selected session ID. Adds, moves, edits and deletions update affected records. Pending changes remain in browser storage until a durable write succeeds. Explicit restore retains the bulk transaction. Sessions support names, tags and reversible archival. Moving a solve preserves its ID and timestamp.
+[`sessionChanges.js`](../website/src/utils/sessionChanges.js) records operations against session and solve IDs. Startup applies queued operations to complete database history. A normal switch changes the selected session ID. Adds, moves, edits and deletions update affected records. Explicit restore retains the bulk transaction. Sessions support names, tags and reversible archival. Moving a solve preserves its ID and timestamp.
 
-Practice saves use a separate recovery snapshot. Backup version 4 includes practice history, settings, library, memo scheduling, recent drill attempts and a paused review cursor with case references. Older files without a section retain that section on the device. Explicit empty practice or drill lists clear those histories. Resuming a review refreshes the queue from the library and keeps newer attempts. The device retains up to 1,000 algorithm attempts and 1,000 trace reads.
+[`practiceRecovery.js`](../website/src/utils/practiceRecovery.js) queues changed attempts and deleted IDs separately from normal solves. It accepts older recovery snapshots and keeps a complete replacement for resets. A stale preview cannot overwrite the migrated practice history.
+
+JBLD prioritises pending edits over previews in `localStorage`. The database write proceeds even if the recovery copy cannot fit. A slow write without a recovery copy shows a warning after five seconds. Failed writes retry automatically while the app stays open. A confirmed write clears the corresponding pending changes and notice. App updates wait for both queues to drain before reloading.
+
+Backup version 4 includes practice history, settings, library, memo scheduling, recent drill attempts and a paused review cursor with case references. Older files without a section retain that section on the device. Explicit empty practice or drill lists clear those histories. Resuming a review refreshes the queue from the library and keeps newer attempts. The device retains up to 1,000 algorithm attempts and 1,000 trace reads.
 
 Session statistics use the complete loaded history, including after the `localStorage` session cache is compacted. Ao5, Ao12, and Ao50 use the latest 5, 12, and 50 attempts respectively, including DNFs, and trim 5% at each end rounded up. A DNF remaining after trimming makes the average DNF. Session and practice means and memo/execution averages use successful attempts with finite values. Practice uses the same average calculations as normal sessions.
 

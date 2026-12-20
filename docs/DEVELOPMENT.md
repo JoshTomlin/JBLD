@@ -55,7 +55,7 @@ Use Node 22 for the PGlite session, library and practice storage integration che
 npm run test:storage
 ```
 
-These checks cover startup with a compact session cache, incremental writes, migration, reopening, failed-write rollback, recovery snapshots, preserving customised algorithms, and resets. The frontend suite checks all 1,003 bundled algorithms with the cube engine, including the full UF ↔ UR parity finish.
+These checks cover startup with a compact session cache, incremental writes, migration, reopening, failed-write rollback, recovery under storage pressure, automatic retries, preserving customised algorithms, and resets. The frontend suite checks all 1,003 bundled algorithms with the cube engine, including the full UF ↔ UR parity finish.
 
 Run one suite while working on parser behaviour:
 

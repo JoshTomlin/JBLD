@@ -88,6 +88,7 @@ import {
 } from "./utils/localDatabase";
 import { getBundledAlgLibraryEntries, getPreviousBundledAlgLibraryEntries } from "./data/bundledAlgLibrary";
 import { applySessionChanges, getSessionChanges } from "./utils/sessionChanges";
+import { applyPracticeRecovery, getPracticeRecovery } from "./utils/practiceRecovery";
 import { mergeRemoteSessions, mergeRemoteSolve, withServerRecording } from "./utils/remoteSessions";
 import { APP_LAST_COMMIT_DATE_ISO } from "./buildMeta";
 import { formatSydneyDateKey, formatSydneyDateTime } from "./utils/sydneyTime";
@@ -100,7 +101,9 @@ const APP_LAST_UPDATED_LABEL = APP_LAST_COMMIT_DATE_ISO
   ? formatSydneyDateTime(APP_LAST_COMMIT_DATE_ISO, { includeYear: true }) : "Unknown";
 const BUNDLED_ALG_LIBRARY_VERSION = "2026-12-15-v6";
 const FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT = 250;
-const FULL_SESSION_LOCAL_STORAGE_CHAR_LIMIT = 2500000;
+// These are disposable startup previews. Leave room for edits, recordings,
+// preferences and drafts even when individual solves contain hundreds of turns.
+const HISTORY_PREVIEW_CHARS = 256 * 1024;
 const PRACTICE_LOCAL_STORAGE_SOLVE_LIMIT = 300;
 const DRILL_TYPES = [
   ["alg-review", "Alg Review"],
@@ -130,18 +133,17 @@ class App extends React.Component {
     this.localDatabaseWritePromise = Promise.resolve();
     this.sessionStorageCache = null;
     this.pendingSessionWrites = [];
+    this.saveTimers = {};
+    this.retryDelays = {};
+    this.draftsAwaitingSave = { session: new Map(), practice: new Map() };
     this.remoteParses = new Set();
     this.practiceStorageHydrated = false;
     this.practiceRecovery = this.parseJsonStorage("practiceSolvesPending", null);
     if (!this.practiceRecovery || !Array.isArray(this.practiceRecovery.solves)) {
       this.practiceRecovery = null;
     }
-    this.practiceSolvesCache = this.practiceRecovery
-      ? this.practiceRecovery.solves
-      : this.parseJsonStorage("practiceSolves", []);
-    if (!Array.isArray(this.practiceSolvesCache)) {
-      this.practiceSolvesCache = [];
-    }
+    const preview = this.parseJsonStorage("practiceSolves", []);
+    this.practiceSolvesCache = applyPracticeRecovery(Array.isArray(preview) ? preview : [], this.practiceRecovery);
     this.algReviewTargetSignatureCache = new Map();
     this.algReviewAttemptCube = null;
     this.algReviewAttemptMoves = [];
@@ -290,6 +292,8 @@ class App extends React.Component {
       cubeScanAvailable: false,
       ganAddressDevice: null,
       connectionNotice: null,
+      sessionStorageNotice: null,
+      practiceStorageNotice: null,
       remoteParserAvailable: null,
       installPromptAvailable: false,
       installStatusMessage: null,
@@ -347,6 +351,7 @@ class App extends React.Component {
   }
 
   componentDidMount = () => {
+    this.storageActive = true;
     window.addEventListener("online", this.handleNetworkChange);
     window.addEventListener("offline", this.handleNetworkChange);
     window.addEventListener("beforeinstallprompt", this.handleBeforeInstallPrompt);
@@ -369,6 +374,8 @@ class App extends React.Component {
       });
   };
   componentWillUnmount = () => {
+    this.storageActive = false;
+    Object.values(this.saveTimers).forEach(clearTimeout);
     clearTimeout(this.finishTimer);
     const session = this.ganSession;
     this.ganSession = null;
@@ -562,8 +569,8 @@ class App extends React.Component {
     if (practiceSolves !== undefined) {
       this.practiceSolvesCache = practiceSolves;
       this.practiceStorageHydrated = true;
+      this.clearPracticeRecovery();
       this.cacheRecentPracticeSolves(practiceSolves);
-      this.safeRemoveLocalStorageItem("practiceSolvesPending");
     }
     const attemptsSaved = !drill || this.safeSetJsonStorage("algReviewAttemptRecords", drill.attempts);
     const progressSaved = !drill || this.safeSetJsonStorage("algReviewProgress", drill.progress);
@@ -612,6 +619,9 @@ class App extends React.Component {
         onProgress: (appUpdateMessage) => this.setState({ appUpdateMessage }),
       });
       await waitForBackupStorage(this.localDatabaseWritePromise);
+      if (this.pendingSessionWrites.length || this.practiceRecovery) {
+        throw new Error("Backup downloaded. Waiting for unsaved changes before updating. Try again shortly.");
+      }
 
       this.setState({ appUpdateMessage: "Opening the updated app…" });
       await applyUpdate();
@@ -624,7 +634,9 @@ class App extends React.Component {
     }
   };
   dismissConnectionNotice = () => {
-    this.setState({ connectionNotice: null });
+    if (this.state.sessionStorageNotice) this.setState({ sessionStorageNotice: null });
+    else if (this.state.practiceStorageNotice) this.setState({ practiceStorageNotice: null });
+    else this.setState({ connectionNotice: null });
   };
   probeRemoteParserAvailability = async () => {
     try {
@@ -705,6 +717,103 @@ class App extends React.Component {
       console.warn(`Failed to remove localStorage key "${key}"`, error);
     }
   };
+
+  // A recording is much larger than a timer result. Give unsaved work
+  // priority over previews, but never evict data still awaiting migration.
+  writeRecovery = (key, value) => {
+    let json;
+    try {
+      json = JSON.stringify(value);
+      localStorage.setItem(key, json);
+      return true;
+    } catch (error) {
+      if (!json || !/quota/i.test(error?.name + " " + error?.message)) return false;
+    }
+    this.safeRemoveLocalStorageItem("averages");
+    if (this.practiceStorageHydrated) this.safeRemoveLocalStorageItem("practiceSolves");
+    if (this.sessionStorageHydrated && this.sessionStorageCache) {
+      this.safeRemoveLocalStorageItem("solves");
+      this.safeSetJsonStorage("sessions", this.buildCompactSessionStorage(this.sessionStorageCache.sessions));
+    }
+    try {
+      localStorage.setItem(key, json);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  stageHistoryChange = (kind) => {
+    const staged = kind === "session"
+      ? this.writeRecovery("sessionChangesPending", this.pendingSessionWrites)
+      : this.writeRecovery("practiceSolvesPending", this.practiceRecovery);
+    if (this.historyOpenFailed && !this[kind + "StorageHydrated"]) {
+      this.showHistoryOpenFailure(kind, staged);
+      return staged;
+    }
+    // A full Web Storage cache does not imply that the IndexedDB write failed.
+    // Only interrupt solving if there is still no safe copy after a slow save.
+    if (!staged && !this.saveTimers[kind] && this.storageActive) {
+      this.saveTimers[kind] = setTimeout(() => {
+        this.setState({ [kind + "StorageNotice"]: "Still saving. Keep JBLD open until this message clears." });
+      }, 5000);
+    } else if (staged) {
+      clearTimeout(this.saveTimers[kind]);
+      delete this.saveTimers[kind];
+    }
+    return staged;
+  };
+
+  historySaveFailed = (kind, error) => {
+    console.warn("Database save failed", kind, error);
+    const staged = this.stageHistoryChange(kind);
+    clearTimeout(this.saveTimers[kind]);
+    delete this.saveTimers[kind];
+    const label = kind === "session" ? "Session changes" : "Practice changes";
+    this.setState({ [kind + "StorageNotice"]: staged
+      ? label + " queued on this device. Retrying automatically."
+      : label + " could not be saved. Keep JBLD open and export a backup." });
+    const retry = kind + "Retry";
+    if (!this.storageActive || this.saveTimers[retry] || !this[kind + "StorageHydrated"]) return;
+    const delay = this.retryDelays[kind] || 1500;
+    this.retryDelays[kind] = Math.min(delay * 2, 60000);
+    this.saveTimers[retry] = setTimeout(() => {
+      delete this.saveTimers[retry];
+      // A restore is on this same queue. If it replaces the history, the
+      // pending edits are cleared before this retry runs.
+      this.localDatabaseWritePromise = this.localDatabaseWritePromise.catch(() => null)
+        .then(kind === "session" ? this.flushPendingSessionWrites : this.flushPendingPracticeWrites);
+    }, delay);
+  };
+
+  historySaved = (kind) => {
+    for (const key of [kind, kind + "Retry"]) {
+      clearTimeout(this.saveTimers[key]);
+      delete this.saveTimers[key];
+    }
+    delete this.retryDelays[kind];
+    for (const [key, id] of this.draftsAwaitingSave[kind]) this.removeSavedDraft(key, id);
+    this.draftsAwaitingSave[kind].clear();
+    const key = kind + "StorageNotice";
+    if (this.state[key]) this.setState({ [key]: null });
+  };
+
+  removeSavedDraft = (key, id) => {
+    // Another attempt may already have replaced the result dialog's draft.
+    if (key !== "pendingResult" || this.parseJsonStorage(key, null)?.setting?.ATTEMPT_ID === id) {
+      this.safeRemoveLocalStorageItem(key);
+    }
+  };
+
+  finishAttemptDraft = async ({ ATTEMPT_ID: id, PRACTICE_TYPE: practice }, key = "pendingResult") => {
+    const saved = await this.localDatabaseWritePromise;
+    if (saved === false) {
+      this.draftsAwaitingSave[practice ? "practice" : "session"].set(key, id);
+    } else {
+      this.removeSavedDraft(key, id);
+    }
+  };
+
   buildSessionRecord = (name, solves = []) => {
     const timestamp = Date.now();
 
@@ -728,6 +837,7 @@ class App extends React.Component {
   clearPendingSessionWrites = () => {
     this.pendingSessionWrites = [];
     this.safeRemoveLocalStorageItem("sessionChangesPending");
+    this.historySaved("session");
   };
 
   flushPendingSessionWrites = async () => {
@@ -739,17 +849,14 @@ class App extends React.Component {
       // An edit may have arrived while the database was flushing to IndexedDB.
       this.pendingSessionWrites = this.pendingSessionWrites.slice(pending.length);
       if (this.pendingSessionWrites.length) {
-        this.safeSetJsonStorage("sessionChangesPending", this.pendingSessionWrites);
+        this.stageHistoryChange("session");
       } else {
         this.clearPendingSessionWrites();
+        this.cacheSessionPreview();
       }
       return true;
     } catch (error) {
-      console.warn("Session changes are awaiting a database save", error);
-      const saved = this.safeSetJsonStorage("sessionChangesPending", this.pendingSessionWrites);
-      this.setState({ connectionNotice: saved
-        ? "Session changes are queued in browser storage. JBLD will retry the database save."
-        : "Session changes could not be saved. Export a backup before closing this page." });
+      this.historySaveFailed("session", error);
       return false;
     }
   };
@@ -757,46 +864,71 @@ class App extends React.Component {
   persistLocalDatabaseSnapshot = (sessions, activeSessionId, previous) => {
     const changes = getSessionChanges(previous, sessions, activeSessionId);
     this.pendingSessionWrites = [...this.pendingSessionWrites, changes];
-    if (!this.safeSetJsonStorage("sessionChangesPending", this.pendingSessionWrites)) {
-      this.setState({ connectionNotice: "Recovery storage is full. Keep JBLD open until the database saves your changes." });
-    }
+    this.stageHistoryChange("session");
     this.localDatabaseWritePromise = this.localDatabaseWritePromise
       .catch(() => null)
       .then(this.flushPendingSessionWrites);
     return this.localDatabaseWritePromise;
   };
 
+  showHistoryOpenFailure = (kind, staged) => {
+    clearTimeout(this.saveTimers[kind]);
+    delete this.saveTimers[kind];
+    if (!staged && this.storageActive) {
+      this.saveTimers[kind] = setTimeout(() => this.stageHistoryChange(kind), 5000);
+    }
+    this.setState({ [kind + "StorageNotice"]: staged
+      ? "Full " + kind + " history unavailable. Reopen JBLD to retry."
+      : "Couldn’t save " + kind + " changes. Keep JBLD open while it retries." });
+  };
+
+  openHistory = async (kind, load) => {
+    // Retry the same immutable startup input. Edits made while opening stay
+    // queued and are merged only once, after the complete history arrives.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await load();
+      } catch (error) {
+        if (!this.storageActive || attempt >= 2) {
+          this.historyOpenFailed = true;
+          if (this.pendingSessionWrites.length && !this.sessionStorageHydrated) this.stageHistoryChange("session");
+          else this.showHistoryOpenFailure(kind, true);
+          if (this.practiceRecovery) this.stageHistoryChange("practice");
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, attempt ? 2000 : 500));
+        if (!this.storageActive) throw error;
+      }
+    }
+  };
+
   bootstrapLocalPersistence = async () => {
+    this.historyOpenFailed = false;
     this.sessionStorageHydrated = false;
     const recovery = this.parseJsonStorage("sessionChangesPending", []);
     if (Array.isArray(recovery)) this.pendingSessionWrites = recovery;
     const legacyPracticeSolves = this.practiceSolvesCache;
+    const startupPracticeRecovery = this.practiceRecovery;
     const legacyDataset = this.ensureSessionStorage();
-    let dataset;
-    try {
-      const stored = await bootstrapLegacyStorageIntoDatabase({
-        sessions: legacyDataset.sessions,
-        activeSessionId: legacyDataset.activeSessionId,
-      });
-      dataset = applySessionChanges(stored, this.pendingSessionWrites);
-      this.sessionStorageHydrated = true;
-      this.persistSessionStorage(dataset.sessions, dataset.activeSessionId, { skipDatabaseMirror: true });
-      await this.flushPendingSessionWrites();
-    } catch (error) {
-      this.setState({ connectionNotice: "Full session history is unavailable. Changes will stay queued until the database reopens." });
-      throw error;
-    }
+    const stored = await this.openHistory("session", () => bootstrapLegacyStorageIntoDatabase({
+      sessions: legacyDataset.sessions,
+      activeSessionId: legacyDataset.activeSessionId,
+    }));
+    const dataset = applySessionChanges(stored, this.pendingSessionWrites);
+    this.sessionStorageHydrated = true;
+    this.persistSessionStorage(dataset.sessions, dataset.activeSessionId, { skipDatabaseMirror: true });
+    await this.flushPendingSessionWrites();
 
-    const storedPracticeSolves = await bootstrapPracticeStorageIntoDatabase(legacyPracticeSolves, this.practiceRecovery);
+    const storedPracticeSolves = await this.openHistory("practice",
+      () => bootstrapPracticeStorageIntoDatabase(legacyPracticeSolves, startupPracticeRecovery));
     // A solve can finish while the database starts. Append those new attempts to
     // the full database history rather than replacing it with the recovery cache.
     const newPracticeSolves = this.practiceSolvesCache.slice(legacyPracticeSolves.length);
     this.practiceSolvesCache = [...storedPracticeSolves, ...newPracticeSolves];
     this.practiceStorageHydrated = true;
     this.setState({ practiceSolves: this.practiceSolvesCache });
-    if (!newPracticeSolves.length) {
-      this.safeRemoveLocalStorageItem("practiceSolvesPending");
-    }
+    if (!newPracticeSolves.length) this.clearPracticeRecovery();
+    this.cacheRecentPracticeSolves(storedPracticeSolves);
 
     if (typeof window !== "undefined") {
       window.jbldDbDebug = {
@@ -1629,8 +1761,6 @@ class App extends React.Component {
     const { skipDatabaseMirror = false } = options;
     const activeSession = this.getActiveSessionFromList(sessions, activeSessionId);
     const resolvedActiveSessionId = activeSession ? activeSession.id : activeSessionId;
-    const solves = activeSession && Array.isArray(activeSession.solves) ? activeSession.solves : [];
-
     const previous = this.sessionStorageCache;
     this.sessionStorageCache = {
       sessions: Array.isArray(sessions) ? sessions : [],
@@ -1640,57 +1770,39 @@ class App extends React.Component {
     if (!skipDatabaseMirror) {
       this.persistLocalDatabaseSnapshot(sessions, resolvedActiveSessionId, previous);
     }
-    // Never replace the last good recovery copy with an unhydrated summary.
-    if (this.sessionStorageHydrated === false) return;
-
-    const totalSolveCount = this.countSessionSolves(sessions);
-    let compactLocalStorage = totalSolveCount > FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT;
-    let sessionsJson = "";
-    let solvesJson = "";
-
-    if (!compactLocalStorage) {
-      try {
-        sessionsJson = JSON.stringify(sessions);
-        solvesJson = JSON.stringify(solves);
-        compactLocalStorage =
-          sessionsJson.length + solvesJson.length > FULL_SESSION_LOCAL_STORAGE_CHAR_LIMIT;
-      } catch (error) {
-        console.warn("Failed to serialize sessions for localStorage", error);
-        compactLocalStorage = true;
-      }
-    }
-
-    if (!compactLocalStorage) {
-      const sessionsSaved = this.safeSetStorageString("sessions", sessionsJson, "sessions");
-      const activeSessionSaved = this.safeSetJsonStorage(
-        "activeSessionId",
-        resolvedActiveSessionId || null,
-        "active session id"
-      );
-      const solvesSaved = this.safeSetStorageString("solves", solvesJson, "active session solves");
-
-      if (sessionsSaved && activeSessionSaved && solvesSaved) {
-        this.safeRemoveLocalStorageItem("sessionsCompacted");
-        return;
-      }
-
-      compactLocalStorage = true;
-    }
-
-    this.safeRemoveLocalStorageItem("sessions");
-    this.safeRemoveLocalStorageItem("solves");
-    this.safeSetJsonStorage("sessions", this.buildCompactSessionStorage(sessions), "compact sessions");
-    this.safeSetJsonStorage("activeSessionId", resolvedActiveSessionId || null, "active session id");
-    this.safeSetJsonStorage("solves", [], "legacy active session solves");
-    this.safeSetJsonStorage(
-      "sessionsCompacted",
-      {
-        at: new Date().toISOString(),
-        totalSolveCount,
-      },
-      "session compaction marker"
-    );
+    if (skipDatabaseMirror && !this.pendingSessionWrites.length) this.cacheSessionPreview();
   };
+
+  cacheSessionPreview = () => {
+    if (this.sessionStorageHydrated === false || !this.sessionStorageCache) return;
+    const { sessions, activeSessionId } = this.sessionStorageCache;
+    // Only the database owns the full history. Older builds stored a second
+    // active session and up to 21 full recordings inside the derived averages.
+    this.safeRemoveLocalStorageItem("solves");
+    this.safeRemoveLocalStorageItem("averages");
+    this.safeRemoveLocalStorageItem("sessionsCompacted");
+    const summary = this.buildCompactSessionStorage(sessions);
+    let preview = null;
+    if (this.countSessionSolves(sessions) <= FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT) {
+      try {
+        // Check one solve at a time so the first few large recordings can
+        // rule out the full preview without serialising the whole history.
+        let budget = HISTORY_PREVIEW_CHARS;
+        const fits = sessions.every((session) => (session.solves || []).every((solve) => {
+          budget -= JSON.stringify(solve).length;
+          return budget >= 0;
+        }));
+        if (fits) preview = JSON.stringify(sessions);
+      } catch {
+        // The summary is still useful while the database opens.
+      }
+    }
+    if (!preview || preview.length > HISTORY_PREVIEW_CHARS || !this.safeSetStorageString("sessions", preview)) {
+      this.safeSetJsonStorage("sessions", summary);
+    }
+    this.safeSetJsonStorage("activeSessionId", activeSessionId);
+  };
+
   ensureSessionStorage = () => {
     // A read must never persist data or replace the last good recovery copy.
     const cached = this.sessionStorageCache;
@@ -4125,8 +4237,8 @@ class App extends React.Component {
       } else {
         await this.updateSolveRecord(editor.solve, saveResult);
       }
-      await this.localDatabaseWritePromise;
-      if (editor.newAttempt) this.safeRemoveLocalStorageItem("pendingResult");
+      if (editor.newAttempt) await this.finishAttemptDraft(editor.newAttempt);
+      else await this.localDatabaseWritePromise;
       this.setState({ solveResultEditor: null });
     } finally {
       this.setState({ solveResultSaving: false });
@@ -6476,7 +6588,6 @@ class App extends React.Component {
       ...computeSessionAggregateStats(solves, { formatSeconds: this.convert_sec_to_format }),
       ...computeSessionBestStats(solves),
     };
-    this.safeSetJsonStorage("averages", averages);
     this.setState({ averages });
     return averages;
   };
@@ -6634,51 +6745,56 @@ class App extends React.Component {
   };
 
   cacheRecentPracticeSolves = (practiceSolves) => {
-    const storageSolves = practiceSolves.slice(-PRACTICE_LOCAL_STORAGE_SOLVE_LIMIT);
-    const saved = this.safeSetJsonStorage("practiceSolves", storageSolves, "practice recovery cache");
-    if (!saved && storageSolves.length > 50) {
-      this.safeSetJsonStorage("practiceSolves", storageSolves.slice(-50), "practice recovery cache");
+    // Stop serialising as soon as the most recent complete attempts fill the
+    // budget. A count alone cannot bound the size of Bluetooth recordings.
+    const rows = [];
+    let remaining = HISTORY_PREVIEW_CHARS - 2;
+    for (let i = practiceSolves.length - 1; i >= 0 && rows.length < PRACTICE_LOCAL_STORAGE_SOLVE_LIMIT; i--) {
+      const row = JSON.stringify(practiceSolves[i]);
+      remaining -= row.length + (rows.length ? 1 : 0);
+      if (remaining < 0) break;
+      rows.push(row);
     }
+    if (!this.safeSetStorageString("practiceSolves", "[" + rows.reverse().join(",") + "]")) {
+      this.safeRemoveLocalStorageItem("practiceSolves");
+    }
+  };
+
+  clearPracticeRecovery = () => {
+    this.practiceRecovery = null;
+    this.safeRemoveLocalStorageItem("practiceSolvesPending");
+    this.historySaved("practice");
+  };
+
+  flushPendingPracticeWrites = async () => {
+    if (!this.practiceRecovery) return true;
+    // Read after startup so an early attempt cannot replace older history.
+    if (this.localPersistenceReady && !this.practiceStorageHydrated) return false;
+    const snapshot = this.practiceSolvesCache;
+    try {
+      await persistPracticeSolvesToDatabase(snapshot);
+    } catch (error) {
+      this.historySaveFailed("practice", error);
+      return false;
+    }
+    if (snapshot === this.practiceSolvesCache) {
+      this.clearPracticeRecovery();
+      this.cacheRecentPracticeSolves(snapshot);
+    }
+    return true;
   };
 
   persistPracticeSolves = (practiceSolves, { replaceAll = false } = {}) => {
     const nextSolves = Array.isArray(practiceSolves) ? practiceSolves : [];
+    this.practiceRecovery = getPracticeRecovery(this.practiceSolvesCache, nextSolves, this.practiceRecovery, {
+      hydrated: this.practiceStorageHydrated, replaceAll,
+    });
     this.practiceSolvesCache = nextSolves;
     this.setState({ practiceSolves: nextSolves });
-
-    // Keep a complete fallback until the durable database write has succeeded.
-    this.safeSetJsonStorage("practiceSolvesPending", {
-      complete: this.practiceStorageHydrated || replaceAll,
-      solves: nextSolves,
-    }, "practice history awaiting database save");
+    this.stageHistoryChange("practice");
     this.localDatabaseWritePromise = this.localDatabaseWritePromise
       .catch(() => null)
-      .then(async () => {
-        // Read after startup hydration so early attempts cannot truncate older history.
-        if (this.localPersistenceReady && !this.practiceStorageHydrated && !replaceAll) {
-          throw new Error("Full practice history could not be loaded.");
-        }
-        const snapshot = this.practiceSolvesCache;
-        await persistPracticeSolvesToDatabase(snapshot);
-        this.cacheRecentPracticeSolves(snapshot);
-        if (snapshot === this.practiceSolvesCache) {
-          this.safeRemoveLocalStorageItem("practiceSolvesPending");
-        }
-        return true;
-      })
-      .catch((error) => {
-        console.warn("Failed to persist practice history to PGlite", error);
-        const cached = this.safeSetJsonStorage("practiceSolvesPending", {
-          complete: this.practiceStorageHydrated || replaceAll,
-          solves: this.practiceSolvesCache,
-        }, "full practice history");
-        this.setState({
-          connectionNotice: cached
-            ? "Practice history is saved in browser storage while the database is unavailable. Export a backup to keep a separate copy."
-            : "Practice history could not be saved. Export a backup before closing this page.",
-        });
-        return false;
-      });
+      .then(this.flushPendingPracticeWrites);
     return this.localDatabaseWritePromise;
   };
 
@@ -6892,7 +7008,7 @@ class App extends React.Component {
       commStats: [], moveTimeline: [], DNF: false,
     };
     const solve = this.buildSolveRecord(result, setting, parseError);
-    if (!this.safeSetJsonStorage("pendingResult", { setting, solve })) {
+    if (!this.writeRecovery("pendingResult", { setting, solve })) {
       this.setState({ connectionNotice: "Save this result before closing the app." });
     }
     this.setState({
@@ -6962,11 +7078,7 @@ class App extends React.Component {
             typeof draft.solve.DNF === "boolean" && setting.RECORDING?.warnings?.length) {
           this.saveNewAttempt(setting, draft.solve);
           saved.add(setting.ATTEMPT_ID);
-          this.localDatabaseWritePromise.then((ok) => {
-            if (ok !== false && this.parseJsonStorage("pendingResult", null)?.setting?.ATTEMPT_ID === setting.ATTEMPT_ID) {
-              this.safeRemoveLocalStorageItem("pendingResult");
-            }
-          });
+          this.finishAttemptDraft(setting);
         } else {
           this.setState({ solveResultEditor: { solve: draft.solve, result: "", category: "", stage: "",
             customReason: "", newAttempt: setting } });
@@ -6983,19 +7095,18 @@ class App extends React.Component {
         }
         this.runLocalParse(setting);
       }
-      this.localDatabaseWritePromise.then(() => this.safeRemoveLocalStorageItem(key));
+      this.finishAttemptDraft(setting, key);
     }
   };
 
   handle_parse_solve = (setting) => {
     const key = "pendingParse:" + setting.ATTEMPT_ID;
     if (this.state.remoteParserAvailable !== true || setting.RECORDING.warnings.length ||
-        !this.safeSetJsonStorage(key, setting)) {
+        !this.writeRecovery(key, setting)) {
       this.runLocalParse(setting);
       return;
     }
-    const request = this.parseRemotely(setting).then(() => this.localDatabaseWritePromise)
-      .then(() => this.safeRemoveLocalStorageItem(key))
+    const request = this.parseRemotely(setting).then(() => this.finishAttemptDraft(setting, key))
       .finally(() => this.remoteParses.delete(request));
     this.remoteParses.add(request);
     return request;
@@ -7316,6 +7427,8 @@ class App extends React.Component {
     );
     const cubeConnected = Boolean(this.state.cube || this.state.gan);
     const connectCube = () => this.connectGanCubeDirect();
+    const saveNotice = (this.historyOpenFailed && this.saveTimers.practice && this.state.practiceStorageNotice)
+      || this.state.sessionStorageNotice || this.state.practiceStorageNotice;
     const scanAllDevices = this.state.cubeScanAvailable ? () => this.connectGanCubeDirect(true) : undefined;
     const accuracyText = this.state.averages.success || "--";
     const ao5Text = this.formatSummaryValue(this.state.averages.ao5);
@@ -8981,10 +9094,10 @@ class App extends React.Component {
                 </svg>
               </button>
               </div>
-              {this.state.connectionNotice && !this.state.showSettings && (
+              {(saveNotice || this.state.connectionNotice) && !this.state.showSettings && (
                 <div className="connection_notice" role="status">
-                  <span>{this.state.connectionNotice}</span>
-                  {scanAllDevices && <button type="button" className="text_action" onClick={scanAllDevices}>
+                  <span>{saveNotice || this.state.connectionNotice}</span>
+                  {!saveNotice && scanAllDevices && <button type="button" className="text_action" onClick={scanAllDevices}>
                     Scan all devices
                   </button>}
                   <button type="button" className="icon_button connection_notice_close" aria-label="Dismiss notice"

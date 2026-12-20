@@ -2094,7 +2094,7 @@ describe("practice history, backups and statistics", () => {
       persistSessionChangesToDatabase.mockRejectedValueOnce(new Error("Write interrupted"));
       app.updateActiveSessionSolves((solves) => [...solves.slice(1), fresh]);
       await app.localDatabaseWritePromise;
-      expect(app.state.connectionNotice).toMatch(/queued/);
+      expect(app.state.sessionStorageNotice).toMatch(/queued/);
       expect(JSON.parse(localStorage.getItem("sessionChangesPending"))[0].deletedSolveIds).toEqual(["solve-0"]);
       bootstrapLegacyStorageIntoDatabase.mockResolvedValueOnce({ sessions: [session], activeSessionId: session.id });
       bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
@@ -2105,6 +2105,150 @@ describe("practice history, backups and statistics", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("shrinks duplicate recordings on upgrade and only journals the next practice attempt", async () => {
+    const full = makeSolves(45).map((solve) => ({ ...solve, txt_solve: "R ".repeat(10000) }));
+    const session = { id: "s", solves: makeSolves(1, false) };
+    localStorage.setItem("averages", JSON.stringify(session.solves));
+    localStorage.setItem("solves", JSON.stringify(session.solves));
+    localStorage.setItem("practiceSolves", JSON.stringify(full));
+    bootstrapLegacyStorageIntoDatabase.mockResolvedValueOnce({ sessions: [session], activeSessionId: "s" });
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce(full);
+    const app = createApp();
+    await app.bootstrapLocalPersistence();
+    app.initialAverages(session.solves);
+    expect(localStorage.getItem("solves")).toBeNull();
+    expect(localStorage.getItem("averages")).toBeNull();
+    const preview = localStorage.getItem("practiceSolves");
+    expect(preview.length).toBeLessThanOrEqual(256 * 1024);
+    const recent = JSON.parse(preview);
+    expect(recent.length).toBeGreaterThan(0);
+    expect(recent).toEqual(full.slice(-recent.length));
+    expect(app.state.practiceSolves).toEqual(full);
+    const fresh = { ...full[0], id: "new" };
+    const write = app.persistPracticeSolves([...app.practiceSolvesCache, fresh]);
+    expect(JSON.parse(localStorage.getItem("practiceSolvesPending")).solves).toEqual([fresh]);
+    await write;
+    expect(localStorage.getItem("practiceSolvesPending")).toBeNull();
+    expect(persistPracticeSolvesToDatabase).toHaveBeenCalledWith([...full, fresh]);
+  });
+
+  it("does not leave a storage warning after a slow successful save with a full cache", async () => {
+    jest.useFakeTimers();
+    const app = createApp();
+    app.storageActive = true;
+    app.sessionStorageHydrated = true;
+    app.persistSessionStorage([{ id: "s", solves: [] }], "s", { skipDatabaseMirror: true });
+    app.setState({ connectionNotice: "Cube disconnected." });
+    const setItem = Storage.prototype.setItem;
+    const storage = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (key, value) {
+      if (key === "sessionChangesPending") throw new DOMException("Full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    try {
+      let finish;
+      const blocked = new Promise((resolve) => { finish = resolve; });
+      persistSessionChangesToDatabase.mockReturnValueOnce(blocked);
+      app.updateActiveSessionSolves(() => makeSolves(1, false));
+      expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+      expect(app.state.sessionStorageNotice).toBeNull();
+      jest.advanceTimersByTime(5000);
+      expect(app.state.sessionStorageNotice).toMatch(/still saving/i);
+      finish();
+      await app.localDatabaseWritePromise;
+      expect(app.state.sessionStorageNotice).toBeNull();
+      expect(app.state.connectionNotice).toBe("Cube disconnected.");
+      expect(app.pendingSessionWrites).toEqual([]);
+    } finally {
+      storage.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it("retries a failed write even when the recovery copy cannot fit", async () => {
+    jest.useFakeTimers();
+    const app = createApp();
+    app.storageActive = true;
+    app.sessionStorageHydrated = true;
+    app.persistSessionStorage([{ id: "s", solves: [] }], "s", { skipDatabaseMirror: true });
+    const setting = { ATTEMPT_ID: "solve-0" };
+    localStorage.setItem("pendingResult", JSON.stringify({ setting }));
+    localStorage.setItem("pendingParse:solve-0", JSON.stringify(setting));
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const storage = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    try {
+      persistSessionChangesToDatabase.mockRejectedValueOnce(new Error("Write interrupted"));
+      app.updateActiveSessionSolves(() => makeSolves(1, false));
+      await Promise.all([app.finishAttemptDraft(setting), app.finishAttemptDraft(setting, "pendingParse:solve-0")]);
+      expect(localStorage.getItem("pendingResult")).not.toBeNull();
+      expect(localStorage.getItem("pendingParse:solve-0")).not.toBeNull();
+      expect(await app.localDatabaseWritePromise).toBe(false);
+      expect(app.state.sessionStorageNotice).toMatch(/could not be saved/);
+      expect(app.pendingSessionWrites).toHaveLength(1);
+      jest.advanceTimersByTime(1500);
+      expect(await app.localDatabaseWritePromise).toBe(true);
+      expect(persistSessionChangesToDatabase).toHaveBeenCalledTimes(2);
+      const [first, retry] = persistSessionChangesToDatabase.mock.calls;
+      expect(retry).toEqual(first);
+      jest.advanceTimersByTime(60000);
+      expect(app.pendingSessionWrites).toHaveLength(0);
+      expect(app.state.sessionStorageNotice).toBeNull();
+      expect(localStorage.getItem("pendingResult")).toBeNull();
+      expect(localStorage.getItem("pendingParse:solve-0")).toBeNull();
+    } finally {
+      storage.mockRestore();
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it("retries practice after an interrupted save without clearing a newer manual result", async () => {
+    jest.useFakeTimers();
+    const app = createApp();
+    app.storageActive = true;
+    app.practiceStorageHydrated = true;
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const setting = { ATTEMPT_ID: "solve-0", PRACTICE_TYPE: "edges" };
+      localStorage.setItem("pendingResult", JSON.stringify({ setting }));
+      persistPracticeSolvesToDatabase.mockRejectedValueOnce(new Error("Interrupted"));
+      app.persistPracticeSolves(makeSolves(1));
+      await app.finishAttemptDraft(setting);
+      expect(app.state.practiceStorageNotice).toMatch(/queued/);
+      const newer = JSON.stringify({ setting: { ATTEMPT_ID: "newer" } });
+      localStorage.setItem("pendingResult", newer);
+      jest.advanceTimersByTime(1500);
+      await app.localDatabaseWritePromise;
+      expect(persistPracticeSolvesToDatabase).toHaveBeenCalledTimes(2);
+      expect(localStorage.getItem("pendingResult")).toBe(newer);
+      expect(localStorage.getItem("practiceSolvesPending")).toBeNull();
+      expect(app.state.practiceStorageNotice).toBeNull();
+    } finally {
+      warn.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it("automatically retries opening the database with the original history and any new edits", async () => {
+    const app = createApp();
+    app.storageActive = true;
+    const session = { id: "original", name: "Session 1", solves: makeSolves(251, false) };
+    localStorage.setItem("sessions", JSON.stringify(app.buildCompactSessionStorage([session])));
+    bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(new Error("Busy"))
+      .mockResolvedValueOnce({ sessions: [session], activeSessionId: session.id });
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+    app.localPersistenceReady = app.bootstrapLocalPersistence();
+    app.localDatabaseWritePromise = app.localPersistenceReady;
+    const fresh = { id: "new", date: 300 };
+    app.updateActiveSessionSolves((solves) => [...solves, fresh]);
+    await app.localDatabaseWritePromise;
+    expect(bootstrapLegacyStorageIntoDatabase).toHaveBeenCalledTimes(2);
+    expect(app.ensureSessionStorage().activeSession.solves).toEqual([...session.solves, fresh]);
+    expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+    expect(app.state.sessionStorageNotice).toBeNull();
   });
 
   it("keeps changes queued when loading fails and never writes partial history to the database", async () => {
@@ -2245,7 +2389,7 @@ describe("practice history, backups and statistics", () => {
       const reloaded = createApp();
       expect(reloaded.practiceSolvesCache).toEqual(solves);
       expect(reloaded.practiceRecovery.complete).toBe(true);
-      expect(app.state.connectionNotice).toMatch(/database is unavailable/);
+      expect(app.state.practiceStorageNotice).toMatch(/queued/);
     } finally {
       warn.mockRestore();
     }
@@ -3034,6 +3178,17 @@ describe("menu app updates", () => {
     await app.refreshAppWithoutClearingData();
     expect(getAppUpdate).toHaveBeenCalledTimes(2);
     expect(app.state.appUpdateMessage).toMatch(/up.to.date|latest/i);
+  });
+
+  it("backs up but does not reload while edits are still waiting for the database", async () => {
+    const activate = jest.fn();
+    getAppUpdate.mockResolvedValue(activate);
+    app.pendingSessionWrites = [{ solves: [] }];
+    await app.refreshAppWithoutClearingData();
+    expect(app.downloadBlobFile).toHaveBeenCalledTimes(1);
+    expect(activate).not.toHaveBeenCalled();
+    expect(app.reloadUpdatedApp).not.toHaveBeenCalled();
+    expect(app.state.appUpdateMessage).toMatch(/unsaved changes/i);
   });
 
   it("downloads one complete JSON backup before activating the release", async () => {

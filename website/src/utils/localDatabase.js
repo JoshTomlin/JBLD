@@ -1,4 +1,5 @@
 import { buildCaseKey } from "./commIdentity";
+import { applyPracticeRecovery } from "./practiceRecovery";
 import { isDnfValue } from "./solveAverages";
 import { getBundledAlgLibraryEntries, getPreviousBundledAlgLibraryEntries } from "../data/bundledAlgLibrary";
 import { pgliteVersion } from "../data/databaseRuntime";
@@ -597,13 +598,21 @@ async function getDatabase() {
     dbPromise = Promise.resolve().then(async () => {
       const PGlite = await loadPGliteConstructor();
       const db = new PGlite(DATABASE_PATH);
+      await db.waitReady;
       return db;
+    }).catch((error) => {
+      // A transient open failure should not poison every later save in this tab.
+      dbPromise = null;
+      throw error;
     });
   }
 
   const db = await dbPromise;
   if (!migrationPromise) {
-    migrationPromise = runMigrations(db);
+    migrationPromise = runMigrations(db).catch((error) => {
+      migrationPromise = null;
+      throw error;
+    });
   }
   await migrationPromise;
   return db;
@@ -1097,14 +1106,16 @@ export async function bootstrapPracticeStorageIntoDatabase(legacySolves = [], re
   const migrated = await db.query("SELECT value_json FROM app_meta WHERE key = $1", [
     "practice_storage_migrated",
   ]);
-  if (!migrated.rows.length || recovery) {
+  const firstImport = !migrated.rows.length;
+  if (firstImport || recovery) {
     const storedSolves = await loadPracticeSolvesFromDatabase();
-    const recoveredSolves = recovery && !recovery.complete
-      ? [...new Map([...storedSolves, ...legacySolves].map((solve, index) => [
-          solve.id || `practice-${solve.date || 0}-${index}`, solve,
-        ])).values()]
-      : legacySolves;
-    await persistTransaction(db, (tx) => writePracticeSolves(tx, recoveredSolves));
+    // Import legacy history once. On subsequent starts the preview can contain
+    // stale edits or deleted attempts, so only apply the pending operations.
+    const base = firstImport ? applyPracticeRecovery(storedSolves, { solves: legacySolves }) : storedSolves;
+    const pending = recovery && { ...recovery, solves: recovery.solves ?? legacySolves };
+    const recoveredSolves = applyPracticeRecovery(base, pending);
+    const previous = firstImport || pending?.complete ? null : practiceSnapshot;
+    await persistTransaction(db, (tx) => writePracticeSolves(tx, recoveredSolves, previous));
   }
   return loadPracticeSolvesFromDatabase();
 }

@@ -106,6 +106,56 @@ test("practice storage survives migration, reload, recovery and reset", async (t
   }
 });
 
+test("practice recovery survives overlapping edits, a failed replay and a retry after restart", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "jbld-practice-recovery-"));
+  let db = new PGlite(dataDir);
+  let storage = loadStorageModule(db);
+  const { getPracticeRecovery, applyPracticeRecovery } = loadStorageModule(db, "utils/practiceRecovery");
+  const reopen = async () => {
+    await db.close();
+    db = new PGlite(dataDir);
+    storage = loadStorageModule(db);
+  };
+  try {
+    const legacy = [{ id: "keep", date: 1 }, { id: "remove", date: 2 }, { id: "edit", date: 3 }];
+    const early = { id: "early", date: 4 };
+    const initial = getPracticeRecovery(legacy, [...legacy, early], null, { hydrated: false });
+    const saved = await storage.bootstrapPracticeStorageIntoDatabase(applyPracticeRecovery(legacy, initial), initial);
+    assert.deepEqual(saved, [...legacy, early]);
+
+    const added = { id: "added", date: 5 };
+    const first = [...saved, added];
+    const next = [saved[0], { ...saved[2], dnf_reason: "Memo" }, early, { ...added, result_penalty: 2 }];
+    const pending = getPracticeRecovery(saved, first, null, { hydrated: true });
+    const recovery = JSON.parse(JSON.stringify(getPracticeRecovery(first, next, pending, { hydrated: true })));
+    // Only the first of the two writes committed before the app closed.
+    await storage.persistPracticeSolvesToDatabase(first);
+    await reopen();
+
+    const stale = [{ ...saved[0], dnf_reason: "Stale" }, { id: "already-deleted", date: 0 }];
+    const preview = applyPracticeRecovery(stale, recovery);
+    await db.exec(`
+      CREATE FUNCTION block_changes() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'Blocked change to %', OLD.id; END
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER unrelated BEFORE DELETE OR UPDATE ON practice_solves
+        FOR EACH ROW WHEN (OLD.id = 'keep') EXECUTE FUNCTION block_changes();
+      CREATE TRIGGER fail_replay BEFORE UPDATE ON practice_solves
+        FOR EACH ROW WHEN (OLD.id = 'added') EXECUTE FUNCTION block_changes();
+    `);
+    await assert.rejects(storage.bootstrapPracticeStorageIntoDatabase(preview, recovery), /Blocked change to added/);
+    assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), first);
+    await db.exec("DROP TRIGGER fail_replay ON practice_solves");
+    assert.deepEqual(await storage.bootstrapPracticeStorageIntoDatabase(preview, recovery), next);
+    await reopen();
+    // A close after commit but before clearing the journal must be safe too.
+    assert.deepEqual(await storage.bootstrapPracticeStorageIntoDatabase(preview, recovery), next);
+  } finally {
+    await db.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("normal solve reasons and penalties survive a database reopen", async () => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "jbld-result-test-"));
   let db = new PGlite(dataDir);
