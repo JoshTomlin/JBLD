@@ -1,12 +1,12 @@
 import React from "react";
 
-export default function LastSolve({ solve, summary, practice, onOpen }) {
+export default function LastSolve({ solve, summary, practice, onOpen, loading, unavailable }) {
   const title = practice ? "Last practise solve" : "Last solve";
   if (!solve) {
     return (
       <div className="last_solve_block last_solve_empty">
         <div className="last_solve_heading">{title}</div>
-        <p>No solves yet</p>
+        <p>{loading ? (unavailable ? "History unavailable" : "Loading history…") : "No solves yet"}</p>
       </div>
     );
   }

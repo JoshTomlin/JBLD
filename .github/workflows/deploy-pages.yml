@@ -55,6 +55,7 @@ jobs:
         run: |
           npm test -- --watchAll=false --runInBand
           npm run test:storage
+          python3 -B -m unittest discover -s ../server -p 'test*.py'
         env:
           CI: "true"
 
@@ -66,6 +67,13 @@ jobs:
         env:
           NODE_OPTIONS: --openssl-legacy-provider
           CI: "false"
+
+      - name: Check history across two browser windows
+        run: |
+          tools="$RUNNER_TEMP/jbld-browser"
+          npm install --prefix "$tools" --no-save --ignore-scripts playwright@1.64.1
+          "$tools/node_modules/.bin/playwright" install --only-shell chromium
+          NODE_PATH="$tools/node_modules" node --test scripts/browser-history.test.cjs
 
       - name: Upload debug logs
         if: always()

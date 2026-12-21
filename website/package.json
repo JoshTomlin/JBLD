@@ -3,9 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "homepage": ".",
-  "engines": {
-    "node": "14.17.5"
-  },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.2",
     "@testing-library/jest-dom": "^5.14.1",

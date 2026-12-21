@@ -4,6 +4,8 @@ JBLD is a local-first timer and analysis tool for 3-style blindfolded Rubik's Cu
 
 [Live app](https://joshtomlin.github.io/JBLD/) | [Historical video demo](https://www.youtube.com/watch?v=wQnM1zwroVU) | [Original TrainBLD announcement](https://www.speedsolving.com/threads/trainbld-new-web-timer-that-reconstructs-your-3bld-solves.85466/)
 
+[Storage, solve analysis and training review](docs/REVIEW.md) · [Development guide](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
+
 The project was originally published as TrainBLD. JBLD is the current name; some older service names and historical links in the repository still use TrainBLD.
 
 ## What problem it solves
@@ -27,7 +29,7 @@ JBLD turns the recorded moves into a structured reconstruction so those question
 - Measures recognition and execution time for each reconstructed case.
 - Builds a recommended memo and solve from the scramble, with editable cycle-break choices.
 - Stores sessions, solves, commutators, and a personal algorithm library in the browser.
-- Provides practice, algorithm review, history, statistics, import/export, and CubeDB links.
+- Provides practice, algorithm review, tracing, memo drills, history, statistics, import/export and in-app replay.
 - Works as an installable PWA; the core timer, parser, library, and history are available offline after the app has been cached.
 
 ## Reviewing a session

@@ -43,6 +43,7 @@ import {
   computeSessionAggregateStats,
   computeSessionBestStats,
   isDnfValue,
+  readMeasurement,
 } from "./utils/solveAverages";
 import { historyView, rankInHistory, sessionCsv } from "./utils/historyView";
 import { captureMove, finishRecording } from "./utils/recording";
@@ -88,6 +89,7 @@ import {
 } from "./utils/localDatabase";
 import { getBundledAlgLibraryEntries, getPreviousBundledAlgLibraryEntries } from "./data/bundledAlgLibrary";
 import { applySessionChanges, getSessionChanges } from "./utils/sessionChanges";
+import { historyFailure, loadHistory } from "./utils/historyStartup";
 import { applyPracticeRecovery, getPracticeRecovery } from "./utils/practiceRecovery";
 import { mergeRemoteSessions, mergeRemoteSolve, withServerRecording } from "./utils/remoteSessions";
 import { APP_LAST_COMMIT_DATE_ISO } from "./buildMeta";
@@ -105,6 +107,7 @@ const FULL_SESSION_LOCAL_STORAGE_SOLVE_LIMIT = 250;
 // preferences and drafts even when individual solves contain hundreds of turns.
 const HISTORY_PREVIEW_CHARS = 256 * 1024;
 const PRACTICE_LOCAL_STORAGE_SOLVE_LIMIT = 300;
+const PAUSED_CASES_MISSING = "Some paused cases are missing. Check your library and resume again.";
 const DRILL_TYPES = [
   ["alg-review", "Alg Review"],
   ["memo-flow", "Flow"],
@@ -137,6 +140,7 @@ class App extends React.Component {
     this.retryDelays = {};
     this.draftsAwaitingSave = { session: new Map(), practice: new Map() };
     this.remoteParses = new Set();
+    this.liveParseKeys = new Set();
     this.practiceStorageHydrated = false;
     this.practiceRecovery = this.parseJsonStorage("practiceSolvesPending", null);
     if (!this.practiceRecovery || !Array.isArray(this.practiceRecovery.solves)) {
@@ -151,6 +155,7 @@ class App extends React.Component {
     this.solveRecommendationRequestId = 0;
     this.algLibraryEntriesRequestId = 0;
     const libraryPreferences = readLibraryPreferences();
+    const storedSettings = this.parseJsonStorage("setting", null);
     this.state = {
       activeView: "solve",
       showMenu: false,
@@ -294,6 +299,7 @@ class App extends React.Component {
       connectionNotice: null,
       sessionStorageNotice: null,
       practiceStorageNotice: null,
+      libraryStorageNotice: null,
       remoteParserAvailable: null,
       installPromptAvailable: false,
       installStatusMessage: null,
@@ -320,7 +326,7 @@ class App extends React.Component {
       solveRecommendationError: null,
       solveRecommendationCycleBreakOverrides: { edges: [], corners: [] },
       parse_settings:
-        localStorage.getItem("setting") === null
+        !storedSettings || typeof storedSettings !== "object" || Array.isArray(storedSettings)
           ? {
               ID: this.makeid(10),
               DATE_SOLVE: "9/18/2021, 12:22 AM",
@@ -346,7 +352,7 @@ class App extends React.Component {
                 "R F' L' F R' L D' L D L' U' U' L' R B R B' R' L U R' U R' R' U D' F U' F' U' D R U R R' F' L F L' R U' L' U L R' R' U' R U' D B' B' U D' R U R R F' R' U D' F F D U' R' F R' D D U R U' R' D D R U R' U' R R U R' D' R' D R U U R' D' R U D U R U U' U' R' D R R U R' R' U' R R D' R' R' U R R U' R' R' R D' R' D R U R' D' R U' D R'",
               SOLVE_TIME_MOVES: [],
             }
-          : JSON.parse(localStorage.getItem("setting")),
+          : storedSettings,
     };
   }
 
@@ -356,25 +362,57 @@ class App extends React.Component {
     window.addEventListener("offline", this.handleNetworkChange);
     window.addEventListener("beforeinstallprompt", this.handleBeforeInstallPrompt);
     window.addEventListener("appinstalled", this.handleAppInstalled);
-    this.localPersistenceReady = this.bootstrapLocalPersistence();
-    this.localDatabaseWritePromise = this.localPersistenceReady.catch(() => null);
+    document.addEventListener("visibilitychange", this.onHistoryVisible);
+    this.startLocalPersistence();
     this.sanitizeStoredSolveScrambleType();
     this.handle_scramble("solve");
+  };
+
+  startLocalPersistence = () => {
+    if (this.openingHistory) return this.localPersistenceReady;
+    clearTimeout(this.saveTimers.reopen);
+    this.openingHistory = true;
+    const retry = Boolean(this.localPersistenceReady);
+    this.localPersistenceReady = retry
+      ? this.localDatabaseWritePromise.catch(() => null).then(this.bootstrapLocalPersistence)
+      : this.bootstrapLocalPersistence();
+    this.localDatabaseWritePromise = this.localPersistenceReady.catch(() => null);
     this.localPersistenceReady
       .catch((error) => {
-        console.warn("Local database bootstrap failed, using localStorage cache", error);
+        console.warn("Local database startup interrupted", error);
+        if (!this.storageActive || !this.historyOpenFailed || this.historyOpenFailed.missing) return;
+        const delay = this.retryDelays.reopen || 5000;
+        this.retryDelays.reopen = Math.min(delay * 2, 60000);
+        this.saveTimers.reopen = setTimeout(this.retryHistory, delay);
       })
       .finally(() => {
+        this.openingHistory = false;
+        if (!this.storageActive) return;
         this.initialStatsFromLocalstorage();
-        if (this.sessionStorageHydrated && this.practiceStorageHydrated) this.recoverUnfinishedResults();
-        this.probeRemoteParserAvailability();
+        if (this.sessionStorageHydrated && this.practiceStorageHydrated && !this.recoveredDrafts) {
+          this.recoveredDrafts = true;
+          this.recoverUnfinishedResults();
+        }
+        if (!retry || !this.historyOpenFailed) this.probeRemoteParserAvailability();
         this.syncSessionsWithCloud().catch((error) => {
           console.warn("Cloud sync bootstrapping failed, using local cache", error);
         });
       });
+    return this.localPersistenceReady;
   };
+
+  retryHistory = () => {
+    if (this.storageActive && this.historyOpenFailed && !this.historyOpenFailed.missing &&
+        !this.restoringLocalBackup && !this.openingHistory) this.startLocalPersistence();
+  };
+
+  onHistoryVisible = () => {
+    if (document.visibilityState === "visible") this.retryHistory();
+  };
+
   componentWillUnmount = () => {
     this.storageActive = false;
+    document.removeEventListener("visibilitychange", this.onHistoryVisible);
     Object.values(this.saveTimers).forEach(clearTimeout);
     clearTimeout(this.finishTimer);
     const session = this.ganSession;
@@ -391,6 +429,7 @@ class App extends React.Component {
     const isOffline = !navigator.onLine;
     this.setState({ isOffline });
     if (!isOffline) {
+      this.retryHistory();
       this.syncSessionsWithCloud().catch((error) => {
         console.warn("Cloud sync after reconnect failed", error);
       });
@@ -450,10 +489,20 @@ class App extends React.Component {
     setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60000);
   };
 
+  requireFullHistory = async () => {
+    this.retryHistory();
+    try {
+      await waitForBackupStorage(this.localPersistenceReady);
+    } catch (error) {
+      if (this.historyOpenFailed) throw new Error(this.historyOpenFailed.message);
+      throw error;
+    }
+  };
+
   exportSolveBackup = async (options = {}) => {
     const { closeMenu = true, showNotice = true, fileLabel = "", onProgress = () => {} } = options;
     onProgress("Reading solve history…");
-    await waitForBackupStorage(this.localPersistenceReady);
+    await this.requireFullHistory();
     await waitForBackupStorage(Promise.all([...this.remoteParses]));
     await waitForBackupStorage(this.localDatabaseWritePromise);
     const { sessions, activeSessionId } = this.sessionStorageCache || this.ensureSessionStorage();
@@ -527,7 +576,7 @@ class App extends React.Component {
     const entries = await importAlgWorkbookFile(file, { restoreBackup: true });
     if (!entries.length) throw new Error("This workbook has no JBLD algorithms to restore.");
     onProgress("Restoring algorithm library…");
-    await waitForBackupStorage(this.localPersistenceReady);
+    await this.requireFullHistory();
     await waitForBackupStorage(this.localDatabaseWritePromise);
     await importAlgLibraryEntries(entries, { strict: true });
     this.setState((state) => ({ memoDrillRevision: state.memoDrillRevision + 1 }));
@@ -536,27 +585,45 @@ class App extends React.Component {
     return `Library restored. ${entries.length} ${entries.length === 1 ? "entry" : "entries"}.`;
   };
   restoreBackupFile = async (file, onProgress = () => {}, preview = false) => {
+    this.checkAttemptFinished();
     const backup = await readSolveBackup(file);
     const { sessions, activeSessionId, practiceSolves, algLibraryEntries, parseSettings, drill } = backup;
     const count = this.countSessionSolves(sessions);
     const summary = [`${count} ${count === 1 ? "solve" : "solves"}`];
-    if (practiceSolves !== undefined) summary.push(`${practiceSolves.length} practice ${practiceSolves.length === 1 ? "attempt" : "attempts"}`);
+    const recover = Boolean(this.historyOpenFailed?.missing);
+    const keepPendingPractice = recover && this.practiceRecovery?.complete;
+    if (practiceSolves !== undefined && keepPendingPractice) {
+      summary.push(`Keep the pending practice history on this device (${this.practiceRecovery.solves.length} attempts) in place of the backup’s practice section`);
+    } else if (practiceSolves !== undefined) {
+      summary.push(`${practiceSolves.length} practice ${practiceSolves.length === 1 ? "attempt" : "attempts"}`);
+    }
     if (drill) summary.push(`${drill.attempts.length} drill attempts${drill.progress ? " and a paused review" : ""}`);
     if (algLibraryEntries.length) summary.push(`${algLibraryEntries.length} ${algLibraryEntries.length === 1 ? "algorithm" : "algorithms"}`);
-    if (preview && !window.confirm(`Replace session history with ${sessions.length} sessions?\n${summary.join(" · ")}\nOnly sections included in the backup will be restored.`)) {
+    const action = recover
+      ? "Recover missing history from this backup? Queued changes will be replayed."
+      : `Replace session history with ${sessions.length} sessions?`;
+    if ((preview || recover) && !window.confirm(`${action}\n${summary.join(" · ")}\nOnly sections included in the backup will be restored.`)) {
       return "Restore cancelled.";
     }
     const preferences = backup.libraryPreferences === undefined ? null : normalizeLibraryPreferences(backup.libraryPreferences);
 
     onProgress("Opening local database…");
-    await waitForBackupStorage(Promise.all([this.localPersistenceReady, ...this.remoteParses]));
+    if (!recover) await this.requireFullHistory();
+    await waitForBackupStorage(Promise.all([...this.remoteParses]));
     await waitForBackupStorage(this.localDatabaseWritePromise);
+    this.checkAttemptFinished();
+    if (!recover && (this.pendingSessionWrites.length || this.practiceRecovery)) {
+      throw new Error("Waiting for changes to save. Try restoring again shortly.");
+    }
     // Ignore an earlier cloud fetch while restoring; it may contain the pre-restore history.
     this.restoreGeneration = (this.restoreGeneration || 0) + 1;
     this.restoringLocalBackup = true;
     try {
+      const source = recover ? {
+        ...backup, onlyIfNoSessions: true, practiceSolves: keepPendingPractice ? undefined : practiceSolves,
+      } : backup;
       const write = this.localDatabaseWritePromise.catch(() => null)
-        .then(() => restoreBackupToDatabase(backup, onProgress));
+        .then(() => restoreBackupToDatabase(source, onProgress));
       this.localDatabaseWritePromise = write.catch(() => null);
       await write;
     } finally {
@@ -564,13 +631,20 @@ class App extends React.Component {
     }
 
     // Only publish the new history to the UI and recovery caches after commit.
-    this.clearPendingSessionWrites();
-    this.persistSessionStorage(sessions, activeSessionId, { skipDatabaseMirror: true });
-    if (practiceSolves !== undefined) {
-      this.practiceSolvesCache = practiceSolves;
-      this.practiceStorageHydrated = true;
-      this.clearPracticeRecovery();
-      this.cacheRecentPracticeSolves(practiceSolves);
+    if (recover) {
+      // The database was empty but its preview and queued edits survived.
+      // Run the normal merge against the restored rows, including attempts
+      // made after startup. Never clear the journal just because import ran.
+      await this.startLocalPersistence();
+    } else {
+      this.clearPendingSessionWrites();
+      this.persistSessionStorage(sessions, activeSessionId, { skipDatabaseMirror: true });
+      if (practiceSolves !== undefined) {
+        this.practiceSolvesCache = practiceSolves;
+        this.practiceStorageHydrated = true;
+        this.clearPracticeRecovery();
+        this.cacheRecentPracticeSolves(practiceSolves);
+      }
     }
     const attemptsSaved = !drill || this.safeSetJsonStorage("algReviewAttemptRecords", drill.attempts);
     const progressSaved = !drill || this.safeSetJsonStorage("algReviewProgress", drill.progress);
@@ -579,8 +653,8 @@ class App extends React.Component {
     const reviewsSaved = backup.memoReviews === undefined || writeMemoReviews(normalizeMemoReviews(backup.memoReviews));
     this.setState((state) => ({
       memoDrillRevision: state.memoDrillRevision + 1,
-      sessions, activeSessionId, sessionMove: null, undoSessionMove: null,
-      ...(practiceSolves !== undefined ? { practiceSolves } : {}),
+      ...this.sessionStorageCache, sessionMove: null, undoSessionMove: null,
+      practiceSolves: this.practiceSolvesCache,
       ...(drill && { algReviewAttemptRecords: drill.attempts, algReviewProgress: drill.progress }),
       ...(parseSettings ? { parse_settings: parseSettings } : {}),
       ...(preferences ? {
@@ -595,7 +669,7 @@ class App extends React.Component {
       if (this.state.activeView === "alg-library") {
         this.refreshAlgLibraryEntries().catch((error) => console.warn("Algorithm library refresh failed", error));
       }
-      this.syncSessionsWithCloud(activeSessionId).catch((error) => console.warn("Cloud sync after restore failed", error));
+      this.syncSessionsWithCloud(this.sessionStorageCache.activeSessionId).catch((error) => console.warn("Cloud sync after restore failed", error));
     });
     const warning = !attemptsSaved || !progressSaved || !settingsSaved || !preferencesSaved || !reviewsSaved
       ? " Some settings or drills could not be saved to this device. Keep your backup." : "";
@@ -603,11 +677,25 @@ class App extends React.Component {
   };
   reloadUpdatedApp = () => window.location.reload();
 
+  checkAttemptFinished = () => {
+    if (this.attempt || this.state.solveResultEditor || this.state.finishingAttempt || this.remoteParses.size) {
+      throw new Error("Finish the current solve and save its result first.");
+    }
+  };
+
+  checkUpdateReady = () => {
+    this.checkAttemptFinished();
+    if (this.pendingSessionWrites.length || this.practiceRecovery) {
+      throw new Error("Backup downloaded. Waiting for unsaved changes before updating. Try again shortly.");
+    }
+  };
+
   refreshAppWithoutClearingData = async () => {
     if (this.appUpdateInProgress || this.backupOperationInProgress) return;
     this.appUpdateInProgress = true;
     this.setState({ appUpdateBusy: true, appUpdateMessage: "Checking for an update…" });
     try {
+      this.checkAttemptFinished();
       const applyUpdate = await getAppUpdate((appUpdateMessage) => this.setState({ appUpdateMessage }));
       if (!applyUpdate) {
         this.setState({ appUpdateMessage: "JBLD is up to date." });
@@ -619,12 +707,12 @@ class App extends React.Component {
         onProgress: (appUpdateMessage) => this.setState({ appUpdateMessage }),
       });
       await waitForBackupStorage(this.localDatabaseWritePromise);
-      if (this.pendingSessionWrites.length || this.practiceRecovery) {
-        throw new Error("Backup downloaded. Waiting for unsaved changes before updating. Try again shortly.");
-      }
+      this.checkUpdateReady();
 
       this.setState({ appUpdateMessage: "Opening the updated app…" });
       await applyUpdate();
+      // The drawer can be dismissed while the worker installs.
+      this.checkUpdateReady();
       this.reloadUpdatedApp();
     } catch (error) {
       this.setState({ appUpdateMessage: error?.message || "Couldn’t update JBLD. Try again." });
@@ -636,6 +724,7 @@ class App extends React.Component {
   dismissConnectionNotice = () => {
     if (this.state.sessionStorageNotice) this.setState({ sessionStorageNotice: null });
     else if (this.state.practiceStorageNotice) this.setState({ practiceStorageNotice: null });
+    else if (this.state.libraryStorageNotice) this.setState({ libraryStorageNotice: null });
     else this.setState({ connectionNotice: null });
   };
   probeRemoteParserAvailability = async () => {
@@ -878,58 +967,76 @@ class App extends React.Component {
       this.saveTimers[kind] = setTimeout(() => this.stageHistoryChange(kind), 5000);
     }
     this.setState({ [kind + "StorageNotice"]: staged
-      ? "Full " + kind + " history unavailable. Reopen JBLD to retry."
+      ? this.historyOpenFailed.message
       : "Couldn’t save " + kind + " changes. Keep JBLD open while it retries." });
   };
 
   openHistory = async (kind, load) => {
-    // Retry the same immutable startup input. Edits made while opening stay
-    // queued and are merged only once, after the complete history arrives.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await load();
-      } catch (error) {
-        if (!this.storageActive || attempt >= 2) {
-          this.historyOpenFailed = true;
-          if (this.pendingSessionWrites.length && !this.sessionStorageHydrated) this.stageHistoryChange("session");
-          else this.showHistoryOpenFailure(kind, true);
-          if (this.practiceRecovery) this.stageHistoryChange("practice");
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, attempt ? 2000 : 500));
-        if (!this.storageActive) throw error;
+    // A pending browser request is still running. Never race it by opening
+    // another database instance or clearing the journal on a timeout.
+    const slow = setTimeout(() => {
+      if (this.storageActive && !this.state[kind + "StorageNotice"]) {
+        const label = kind === "library" ? "the library" : kind + " history";
+        this.setState({ [kind + "StorageNotice"]: "Still opening " + label + ". Keep JBLD open." });
       }
+    }, 12000);
+    try {
+      return await loadHistory(load, () => this.storageActive);
+    } catch (error) {
+      this.historyOpenFailed = historyFailure(error, kind);
+      if (this.pendingSessionWrites.length && !this.sessionStorageHydrated) this.stageHistoryChange("session");
+      else this.showHistoryOpenFailure(kind, true);
+      if (this.practiceRecovery && !this.practiceStorageHydrated) this.stageHistoryChange("practice");
+      throw error;
+    } finally {
+      clearTimeout(slow);
     }
   };
 
-  bootstrapLocalPersistence = async () => {
-    this.historyOpenFailed = false;
-    this.sessionStorageHydrated = false;
-    const recovery = this.parseJsonStorage("sessionChangesPending", []);
-    if (Array.isArray(recovery)) this.pendingSessionWrites = recovery;
-    const legacyPracticeSolves = this.practiceSolvesCache;
-    const startupPracticeRecovery = this.practiceRecovery;
-    const legacyDataset = this.ensureSessionStorage();
-    const stored = await this.openHistory("session", () => bootstrapLegacyStorageIntoDatabase({
-      sessions: legacyDataset.sessions,
-      activeSessionId: legacyDataset.activeSessionId,
-    }));
-    const dataset = applySessionChanges(stored, this.pendingSessionWrites);
-    this.sessionStorageHydrated = true;
-    this.persistSessionStorage(dataset.sessions, dataset.activeSessionId, { skipDatabaseMirror: true });
-    await this.flushPendingSessionWrites();
+  hydrateHistory = async () => {
+    if (!this.historySource) {
+      this.sessionStorageHydrated = false;
+      const recovery = this.parseJsonStorage("sessionChangesPending", []);
+      if (Array.isArray(recovery)) this.pendingSessionWrites = recovery;
+      this.historySource = {
+        legacyDataset: this.ensureSessionStorage(),
+        legacyPracticeSolves: this.practiceSolvesCache,
+        startupPracticeRecovery: this.practiceRecovery,
+      };
+    }
+    const { legacyDataset, legacyPracticeSolves, startupPracticeRecovery } = this.historySource;
+    if (!this.sessionStorageHydrated) {
+      const stored = await this.openHistory("session", () => bootstrapLegacyStorageIntoDatabase({
+        sessions: legacyDataset.sessions, activeSessionId: legacyDataset.activeSessionId,
+      }));
+      const dataset = applySessionChanges(stored, this.pendingSessionWrites);
+      this.sessionStorageHydrated = true;
+      this.persistSessionStorage(dataset.sessions, dataset.activeSessionId, { skipDatabaseMirror: true });
+      if (this.pendingSessionWrites.length) await this.flushPendingSessionWrites();
+      else this.historySaved("session");
+    }
 
     const storedPracticeSolves = await this.openHistory("practice",
       () => bootstrapPracticeStorageIntoDatabase(legacyPracticeSolves, startupPracticeRecovery));
     // A solve can finish while the database starts. Append those new attempts to
     // the full database history rather than replacing it with the recovery cache.
     const newPracticeSolves = this.practiceSolvesCache.slice(legacyPracticeSolves.length);
-    this.practiceSolvesCache = [...storedPracticeSolves, ...newPracticeSolves];
+    this.practiceSolvesCache = newPracticeSolves.length
+      ? applyPracticeRecovery(storedPracticeSolves, { solves: newPracticeSolves })
+      : storedPracticeSolves;
     this.practiceStorageHydrated = true;
     this.setState({ practiceSolves: this.practiceSolvesCache });
-    if (!newPracticeSolves.length) this.clearPracticeRecovery();
-    this.cacheRecentPracticeSolves(storedPracticeSolves);
+    this.historySource = null;
+    if (newPracticeSolves.length) await this.flushPendingPracticeWrites();
+    else {
+      this.clearPracticeRecovery();
+      this.cacheRecentPracticeSolves(storedPracticeSolves);
+    }
 
+  };
+
+  bootstrapLocalPersistence = async () => {
+    if (!this.sessionStorageHydrated || !this.practiceStorageHydrated) await this.hydrateHistory();
     if (typeof window !== "undefined") {
       window.jbldDbDebug = {
         query: (sql, params = []) => queryLocalDatabase(sql, params),
@@ -940,10 +1047,15 @@ class App extends React.Component {
       };
     }
 
-    await this.ensureBundledAlgLibraryLoaded();
-    await bootstrapFallbackAlgLibrary();
+    await this.openHistory("library", async () => {
+      await this.ensureBundledAlgLibraryLoaded({ strict: true });
+      await bootstrapFallbackAlgLibrary();
+    });
+    this.historyOpenFailed = null;
+    delete this.retryDelays.reopen;
+    if (this.state.libraryStorageNotice) this.setState({ libraryStorageNotice: null });
     await this.refreshAlgLibrarySummary();
-    return dataset;
+    return this.sessionStorageCache;
   };
 
   refreshSessionStorageFromDatabase = async () => {
@@ -968,62 +1080,42 @@ class App extends React.Component {
   };
 
   buildRecentAlgLibraryMatches = async (recentSolves = []) => {
-    const recentComms = [];
-
-    recentSolves.forEach((solve) => {
-      if (!solve || !Array.isArray(solve.comm_stats)) {
-        return;
+    const refs = new Map();
+    for (const solve of recentSolves) {
+      for (const comm of Array.isArray(solve?.comm_stats) ? solve.comm_stats : []) {
+        const ref = this.getSolveDetailsCommLookup(comm);
+        if (ref) refs.set(libraryKey(ref), ref);
       }
-
-      solve.comm_stats.forEach((comm, index) => {
-        const lookup = this.getSolveDetailsCommLookup(comm);
-        if (!lookup) {
-          return;
-        }
-
-        recentComms.push({
-          id: `${solve.id || solve.date || "solve"}-${comm.comm_index || index}`,
-          solveId: solve.id || null,
-          solveDate: solve.date || null,
-          pieceType: lookup.pieceType,
-          caseCode: lookup.caseCode,
-          algUsed: comm.alg || "",
+    }
+    const entries = await getAlgLibraryEntriesForCases([...refs.values()]);
+    const byKey = new Map(entries.map((entry) => [
+      libraryKey({ pieceType: entry.piece_type, caseCode: entry.case_code }), entry,
+    ]));
+    const lookup = (row) => {
+      const ref = this.getSolveDetailsCommLookup(row);
+      return ref && byKey.get(libraryKey(ref));
+    };
+    const recent = [];
+    for (const solve of recentSolves) {
+      if (!solve?.comm_stats?.length) continue;
+      for (const row of this.reconstructLibraryRows(solve, lookup)) {
+        const ref = this.getSolveDetailsCommLookup(row);
+        if (!ref) continue;
+        const entry = lookup(row);
+        const match = entry && this.classifyLibraryAlg(row, entry);
+        recent.push({
+          id: `${solve.id || solve.date || "solve"}-${row.sourceIndex}`,
+          solveId: solve.id || null, solveDate: solve.date || null,
+          pieceType: ref.pieceType, caseCode: ref.caseCode,
+          algUsed: this.formatReconstructionAlg(row) || row.alg || "",
+          preferredEntry: entry || null,
+          alternate: match === "alternate",
+          status: !entry ? "missing" : match === "mismatch" ? "review" : "match",
         });
-      });
-    });
-
-    const uniqueCaseRefs = [];
-    const seen = new Set();
-    recentComms.forEach((comm) => {
-      const key = `${comm.pieceType}:${comm.caseCode}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        uniqueCaseRefs.push({ pieceType: comm.pieceType, caseCode: comm.caseCode });
+        if (recent.length === 12) return recent;
       }
-    });
-
-    const libraryEntries = await getAlgLibraryEntriesForCases(uniqueCaseRefs);
-    const libraryByKey = new Map(
-      libraryEntries.map((entry) => [libraryKey({ pieceType: entry.piece_type, caseCode: entry.case_code }), entry])
-    );
-
-    return recentComms.slice(0, 12).map((comm) => {
-      const matchingEntry = libraryByKey.get(libraryKey(comm)) || null;
-      const normalizedUsed = this.normalizeAlgComparisonText(comm.algUsed || "", comm.pieceType);
-      const normalizedPreferred = matchingEntry
-        ? this.normalizeAlgComparisonText(matchingEntry.alg || "", matchingEntry.piece_type)
-        : "";
-
-      return {
-        ...comm,
-        preferredEntry: matchingEntry,
-        status: !matchingEntry
-          ? "missing"
-          : normalizedUsed && normalizedPreferred && normalizedUsed === normalizedPreferred
-            ? "match"
-            : "review",
-      };
-    });
+    }
+    return recent;
   };
 
   refreshAlgLibraryEntries = async (options = {}) => {
@@ -1720,7 +1812,7 @@ class App extends React.Component {
     return this.ensureBundledAlgLibraryLoaded({ silent: true });
   };
 
-  ensureBundledAlgLibraryLoaded = async ({ silent = false } = {}) => {
+  ensureBundledAlgLibraryLoaded = async ({ silent = false, strict = false } = {}) => {
     const summary = await this.refreshAlgLibrarySummary();
     const totalCount = Array.isArray(summary && summary.counts)
       ? summary.counts.reduce((total, entry) => total + (Number(entry.count) || 0), 0)
@@ -1745,6 +1837,7 @@ class App extends React.Component {
       }
       return nextSummary;
     } catch (error) {
+      if (strict) throw error;
       console.error("Failed to auto-load bundled alg library", error);
       const reason =
         error && error.message ? error.message : "The bundled alg library could not be loaded.";
@@ -2232,7 +2325,11 @@ class App extends React.Component {
 
   updateActiveSessionSolves = (updater, sessionId) => {
     const { sessions, activeSessionId } = this.ensureSessionStorage();
-    const targetId = sessionId ?? activeSessionId;
+    // A timer can start on a provisional session before IndexedDB opens.
+    // Keep a real session selection, but never drop the result if that
+    // provisional ID disappeared when the full history arrived.
+    const targetId = sessionId != null && sessions.some((row) => String(row.id) === String(sessionId))
+      ? sessionId : activeSessionId;
     const nextSessions = sessions.map((session) => {
       if (String(session.id) !== String(targetId)) {
         return session;
@@ -2329,16 +2426,12 @@ class App extends React.Component {
 
   getSessionSummary = (session) => {
     const solves = Array.isArray(session && session.solves) ? session.solves : [];
-    const completed = solves.filter(({ DNF }) => !isDnfValue(DNF));
-    const validTimes = solves
-      .filter(({ DNF, time_solve }) => !isDnfValue(DNF) && Number.isFinite(parseFloat(time_solve)))
-      .map(({ time_solve }) => parseFloat(time_solve));
-
+    const { completedCount, best } = historyView(solves);
     return {
       count: solves.length,
       latest: solves.length ? solves[solves.length - 1] : null,
-      bestSingle: validTimes.length ? Math.min(...validTimes) : null,
-      successText: solves.length ? `${completed.length}/${solves.length}` : "--",
+      bestSingle: best,
+      successText: solves.length ? `${completedCount}/${solves.length}` : "--",
     };
   };
 
@@ -3369,7 +3462,7 @@ class App extends React.Component {
       return this.state.timeFinish - this.state.timeStart;
     }
 
-    const latestTime = latestSolve ? parseFloat(latestSolve.time_solve) : NaN;
+    const latestTime = readMeasurement(latestSolve?.time_solve);
     return Number.isFinite(latestTime) ? Math.round(latestTime * 1000) : 0;
   };
 
@@ -3561,16 +3654,8 @@ class App extends React.Component {
 
   getCommTimingSeconds = (solve, comm, previousEndIndex = 0, offsets = this.getTimedMoveOffsets(solve)) => {
     const boundary = this.getCommBoundary(comm, previousEndIndex + 1);
-    const providedRecog =
-      comm && comm.recog_time !== null && comm.recog_time !== undefined && Number.isFinite(Number(comm.recog_time))
-        ? Number(comm.recog_time)
-        : null;
-    const providedExec =
-      comm && comm.exec_time !== null && comm.exec_time !== undefined && Number.isFinite(Number(comm.exec_time))
-        ? Number(comm.exec_time)
-        : comm && comm.alg_time !== null && comm.alg_time !== undefined && Number.isFinite(Number(comm.alg_time))
-          ? Number(comm.alg_time)
-          : null;
+    const providedRecog = readMeasurement(comm?.recog_time);
+    const providedExec = readMeasurement(comm?.exec_time) ?? readMeasurement(comm?.alg_time);
 
     if (!offsets.length || boundary.start === null || boundary.end === null) {
       return {
@@ -3832,14 +3917,18 @@ class App extends React.Component {
   getSolveDetailsCommStatus = (comm) => {
     const entry = this.getSolveDetailsLibraryEntry(comm);
     if (!entry) return this.state.loadingSolveDetailsCommLibrary ? null : "missing";
-    if (comm.wideMatch) return comm.wideMatch.preferred ? "match" : "mismatch";
-    if (comm.restoredAlg) {
-      const canonical = (alg) => this.buildAlgReviewComparisonSequence(alg).canonicalTokens.join(" ");
-      return canonical(comm.restoredAlg) === canonical(entry.alg) ? "match" : "mismatch";
-    }
-    const used = this.normalizeAlgComparisonText(comm.alg || "", entry.piece_type);
-    const preferred = this.normalizeAlgComparisonText(entry.alg || "", entry.piece_type);
-    return used && used === preferred ? "match" : "mismatch";
+    return this.classifyLibraryAlg(comm, entry);
+  };
+
+  classifyLibraryAlg = (comm, entry) => {
+    if (comm.wideMatch) return comm.wideMatch.preferred ? "match" : "alternate";
+    const canonical = comm.restoredAlg
+      ? (alg) => this.buildAlgReviewComparisonSequence(alg).canonicalTokens.join(" ")
+      : (alg) => this.normalizeAlgComparisonText(alg || "", entry.piece_type);
+    const used = canonical(comm.restoredAlg || comm.alg);
+    if (!used) return "mismatch";
+    if (used === canonical(entry.alg)) return "match";
+    return this.getEntryAlternateAlgs(entry).some((alg) => used === canonical(alg)) ? "alternate" : "mismatch";
   };
 
   buildSolveDetailsCaseKey = (pieceType, caseCode) =>
@@ -3936,6 +4025,7 @@ class App extends React.Component {
     this.setState({
       solveCommEditorSaving: false,
       solveCommEditorDraft: draft,
+      solveCommSaveFailed: false,
     });
   };
 
@@ -3970,7 +4060,7 @@ class App extends React.Component {
       return;
     }
 
-    this.setState({ solveCommEditorSaving: true });
+    this.setState({ solveCommEditorSaving: true, solveCommSaveFailed: false });
 
     try {
       const savedEntry = await updateAlgLibraryEntry(entry.id, draft);
@@ -3990,7 +4080,7 @@ class App extends React.Component {
       });
     } catch (error) {
       console.warn("Failed to save solve-details comm edit", error);
-      this.setState({ solveCommEditorSaving: false });
+      this.setState({ solveCommEditorSaving: false, solveCommSaveFailed: true });
     }
   };
 
@@ -4592,7 +4682,15 @@ class App extends React.Component {
       peeked: Boolean(this.state.algReviewPeeked),
       ...extra,
     };
-    if (!this.safeSetJsonStorage("algReviewProgress", progress, "alg review progress")) {
+    // A queue can contain hundreds of entries. Resume already resolves the
+    // latest algorithms by case, just like a restored JSON backup.
+    let cursor = progress;
+    try {
+      cursor = drillBackup([], progress).progress;
+    } catch {
+      // Older in-flight queues may not have case references yet.
+    }
+    if (!this.writeRecovery("algReviewProgress", cursor)) {
       this.setState({ connectionNotice: "The paused queue is only in memory. Export a backup before closing JBLD." });
     }
     this.setState({ algReviewProgress: progress });
@@ -4617,20 +4715,27 @@ class App extends React.Component {
   };
 
   resumeAlgReviewProgress = async () => {
+    const { activeView, drillTab, drillMode, drillLoading } = this.state;
     const savedProgress = this.state.algReviewProgress || this.parseJsonStorage("algReviewProgress", null);
-    if (!savedProgress || !Array.isArray(savedProgress.queue)) {
+    if (drillLoading || !savedProgress || !Array.isArray(savedProgress.queue)) {
       return;
     }
 
     this.setState({ drillLoading: true });
-    let progress = savedProgress;
+    let progress;
     try {
-      progress = await this.hydrateAlgReviewProgressEntries(savedProgress);
+      // Re-resolve even when this page still has a pre-edit algorithm.
+      const cursor = drillBackup([], savedProgress).progress;
+      progress = await this.hydrateAlgReviewProgressEntries(cursor);
     } catch (error) {
       console.warn("Failed to refresh Alg Review progress entries", error);
     }
-    if (progress.queue.some((entry) => !entry?.alg)) {
-      this.setState({ drillLoading: false, drillStatusMessage: "Some paused cases are missing. Check your library and resume again." });
+    if (this.state.activeView !== activeView || this.state.drillTab !== drillTab || this.state.drillMode !== drillMode) {
+      this.setState({ drillLoading: false });
+      return;
+    }
+    if (!progress || progress.queue.some((entry) => !entry?.alg)) {
+      this.setState({ drillLoading: false, drillStatusMessage: progress ? PAUSED_CASES_MISSING : "Could not load drill algs" });
       return;
     }
     const processedMoveCount = this.setDrillProcessedMoveCursor();
@@ -5283,6 +5388,7 @@ class App extends React.Component {
 
     this.setState({
       algReviewEditorEntry: entry,
+      algReviewSaveFailed: false,
       algReviewEditorDraft: this.buildAlgLibraryDraftFromEntry(entry),
     });
   };
@@ -5326,7 +5432,7 @@ class App extends React.Component {
       return;
     }
 
-    this.setState({ algReviewEditorSaving: true });
+    this.setState({ algReviewEditorSaving: true, algReviewSaveFailed: false });
     try {
       const savedEntry = await updateAlgLibraryEntry(algReviewEditorEntry.id, algReviewEditorDraft);
       await this.refreshAlgLibrarySummary();
@@ -5338,7 +5444,7 @@ class App extends React.Component {
       });
     } catch (error) {
       console.warn("Failed to save alg review edit", error);
-      this.setState({ algReviewEditorSaving: false });
+      this.setState({ algReviewEditorSaving: false, algReviewSaveFailed: true });
     }
   };
 
@@ -6000,7 +6106,7 @@ class App extends React.Component {
       return null;
     }
 
-    const execSeconds = parseFloat(solve.exe_time);
+    const execSeconds = readMeasurement(solve.exe_time);
     if (!Number.isFinite(execSeconds) || execSeconds <= 0) {
       return null;
     }
@@ -6014,22 +6120,25 @@ class App extends React.Component {
     return (moveCount / execSeconds).toFixed(2);
   };
 
-  getSolveDetailsViewData = (solve, solves) => {
-    if (!solve) {
-      return null;
-    }
-
+  // Recents and Details must make the same choice when a recording
+  // matches a saved wide-turn variant or spans a cancelled boundary.
+  reconstructLibraryRows = (solve, lookup = this.getSolveDetailsLibraryEntry) => {
     const recordedRows = Array.isArray(solve.comm_stats) ? solve.comm_stats : [];
-    const commStats = matchWideMoves(
+    return matchWideMoves(
       solve,
       recordedRows.map((comm, sourceIndex) => ({ ...comm, sourceIndex })),
       solve.cube_orientation || this.state.parse_settings.CUBE_OREINTATION,
       (comm) => {
-        const entry = this.getSolveDetailsLibraryEntry(comm);
+        const entry = lookup(comm);
         return entry ? [entry.alg, ...this.getEntryAlternateAlgs(entry)] : [];
       },
       this.formatReconstructionAlg
     );
+  };
+
+  getSolveDetailsViewData = (solve, solves) => {
+    if (!solve) return null;
+    const commStats = this.reconstructLibraryRows(solve);
     const edgeComms = commStats.filter((comm) => comm.phase === "edge");
     const cornerComms = commStats.filter((comm) => comm.phase === "corner");
     const parityComms = commStats.filter((comm) => comm.phase === "parity");
@@ -6052,10 +6161,11 @@ class App extends React.Component {
       return Number.isInteger(value) ? String(value) : Number(value.toFixed(1)).toString();
     };
 
+    const offsets = this.getTimedMoveOffsets(solve);
     let previousEndIndex = 0;
     const timedRows = commStats.map((comm) => {
       const boundary = this.getCommBoundary(comm, previousEndIndex + 1);
-      const timing = this.getCommTimingSeconds(solve, comm, previousEndIndex);
+      const timing = this.getCommTimingSeconds(solve, comm, previousEndIndex, offsets);
       if (boundary.end !== null) {
         previousEndIndex = boundary.end;
       }
@@ -6073,7 +6183,7 @@ class App extends React.Component {
       libraryStatus: this.getSolveDetailsCommStatus(comm),
     }));
     const solveMoveCount = this.getSolveMoveCountForTps(solve);
-    const execSeconds = parseFloat(solve.exe_time);
+    const execSeconds = readMeasurement(solve.exe_time);
     const solveTps =
       Number.isFinite(solveMoveCount) &&
       solveMoveCount > 0 &&
@@ -6088,7 +6198,6 @@ class App extends React.Component {
     const firstCorner = cornerSummaryComms[0];
     const lastEdgeBoundary = lastEdge ? this.getCommBoundary(lastEdge, null) : null;
     const firstCornerBoundary = firstCorner ? this.getCommBoundary(firstCorner, null) : null;
-    const offsets = this.getTimedMoveOffsets(solve);
     const transitionSeconds =
       lastEdgeBoundary &&
       firstCornerBoundary &&
@@ -6939,7 +7048,7 @@ class App extends React.Component {
     }
   };
   handle_onStart_timer = (startedAt) => {
-    if (this.attempt || this.state.solveResultEditor) return false;
+    if (this.attempt || this.state.solveResultEditor || this.restoringLocalBackup) return false;
     const { activeView, practiceScrambleType, parse_settings, gan } = this.state;
     const activeSessionId = this.state.activeSessionId ?? this.ensureSessionStorage().activeSessionId;
     const practiceType = activeView === "practice" ? practiceScrambleType : null;
@@ -7058,7 +7167,13 @@ class App extends React.Component {
     this.handle_solve_status("Ready for scrambling");
   };
   recoverUnfinishedResults = () => {
-    const keys = Object.keys(localStorage).filter((key) => key.startsWith("pendingParse:"));
+    let keys;
+    try {
+      keys = Object.keys(localStorage).filter((key) => key.startsWith("pendingParse:") && !this.liveParseKeys.has(key));
+    } catch {
+      // Storage is disabled. Do not block the in-memory solver.
+      return;
+    }
     const draft = this.parseJsonStorage("pendingResult", null);
     if (!draft && !keys.length) return;
     const { sessions, activeSessionId } = this.ensureSessionStorage();
@@ -7106,8 +7221,12 @@ class App extends React.Component {
       this.runLocalParse(setting);
       return;
     }
+    this.liveParseKeys.add(key);
     const request = this.parseRemotely(setting).then(() => this.finishAttemptDraft(setting, key))
-      .finally(() => this.remoteParses.delete(request));
+      .finally(() => {
+        this.remoteParses.delete(request);
+        this.liveParseKeys.delete(key);
+      });
     this.remoteParses.add(request);
     return request;
   };
@@ -7380,13 +7499,9 @@ class App extends React.Component {
     const { showNotice = true, fileLabel = "", throwOnError = false } = options;
     try {
       await this.waitForAlgLibrary();
-      const result = await getAlgLibraryEntries({
-        pieceType: "all",
-        search: "",
-        limit: 5000,
-      });
+      const entries = await waitForBackupStorage(getBackupAlgLibraryEntries());
       const { exportAlgLibraryWorkbook } = await import("./utils/algWorkbookExport");
-      const workbook = exportAlgLibraryWorkbook(Array.isArray(result.entries) ? result.entries : []);
+      const workbook = exportAlgLibraryWorkbook(entries);
       const file = new Blob([workbook.buffer], {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       });
@@ -7428,7 +7543,7 @@ class App extends React.Component {
     const cubeConnected = Boolean(this.state.cube || this.state.gan);
     const connectCube = () => this.connectGanCubeDirect();
     const saveNotice = (this.historyOpenFailed && this.saveTimers.practice && this.state.practiceStorageNotice)
-      || this.state.sessionStorageNotice || this.state.practiceStorageNotice;
+      || this.state.sessionStorageNotice || this.state.practiceStorageNotice || this.state.libraryStorageNotice;
     const scanAllDevices = this.state.cubeScanAvailable ? () => this.connectGanCubeDirect(true) : undefined;
     const accuracyText = this.state.averages.success || "--";
     const ao5Text = this.formatSummaryValue(this.state.averages.ao5);
@@ -7517,8 +7632,8 @@ class App extends React.Component {
     const sessionCount = recentSolves.length;
     const solveCountLabel = `${sessionCount} ${sessionCount === 1 ? "solve" : "solves"}`;
     const troubleSolves = (this.state.activeView === "study" ? recentSolves : [])
-      .filter(({ time_solve }) => Number.isFinite(parseFloat(time_solve)))
-      .sort((a, b) => parseFloat(b.time_solve) - parseFloat(a.time_solve))
+      .filter(({ time_solve }) => readMeasurement(time_solve) > 0)
+      .sort((a, b) => Number(b.time_solve) - Number(a.time_solve))
       .slice(0, 3);
     const buildChartPath = (times) =>
       times.length > 1
@@ -7942,7 +8057,8 @@ class App extends React.Component {
                       </div>
                     </div>
                   )}
-                  {!this.state.drillLoading && this.state.drillStatusMessage === "Could not load drill algs" ? (
+                  {!this.state.drillLoading && (this.state.drillStatusMessage === "Could not load drill algs" ||
+                    (reviewMode && this.state.drillStatusMessage === PAUSED_CASES_MISSING)) ? (
                     <p className="drill_setup_status" role="status">{this.state.drillStatusMessage}</p>
                   ) : null}
                   <div className="drill_setup_actions">
@@ -7951,7 +8067,7 @@ class App extends React.Component {
                       {!this.state.drillLoading && caseCount !== null && ` · ${caseCount} ${caseCount === 1 ? "case" : "cases"}`}
                     </button>
                     {reviewMode && algReviewProgress ? (
-                      <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.resumeAlgReviewProgress}>
+                      <button type="button" className="drill_action_button drill_action_button_secondary" disabled={this.state.drillLoading} onClick={this.resumeAlgReviewProgress}>
                         Resume
                       </button>
                     ) : null}
@@ -8127,6 +8243,7 @@ class App extends React.Component {
                   value={editorDraft.notes || ""}
                   onChange={(event) => this.updateAlgReviewEditorDraftField("notes", event.target.value)}
                 />
+                {this.state.algReviewSaveFailed && <span role="alert">Couldn’t save. Your edit is still here.</span>}
                 <div className="alg_review_editor_actions">
                   <button type="button" className="drill_action_button drill_action_button_secondary" onClick={this.closeAlgReviewEditor}>
                     Cancel
@@ -8544,7 +8661,7 @@ class App extends React.Component {
                 const usedAlg = this.formatAlgLibraryAlg(entry.algUsed || "", entry.pieceType) || "--";
                 const statusLabel = entry.preferredEntry
                   ? entry.status === "match"
-                    ? "Matched"
+                    ? (entry.alternate ? "Saved alternate" : "Matched")
                     : "Different"
                   : "Missing";
                 const statusKey = entry.preferredEntry
@@ -8995,7 +9112,8 @@ class App extends React.Component {
               />
             </div>
 
-            <LastSolve practice solve={latestPracticeSolve} summary={lastPracticePanelData} onOpen={this.openSolveDetails} />
+            <LastSolve practice solve={latestPracticeSolve} summary={lastPracticePanelData} onOpen={this.openSolveDetails}
+              loading={!this.practiceStorageHydrated} unavailable={Boolean(this.historyOpenFailed)} />
           </section>
         );
       }
@@ -9036,7 +9154,8 @@ class App extends React.Component {
             />
           </div>
 
-          <LastSolve solve={latestSolve} summary={lastSolvePanelData} onOpen={this.openSolveDetails} />
+          <LastSolve solve={latestSolve} summary={lastSolvePanelData} onOpen={this.openSolveDetails}
+            loading={!this.sessionStorageHydrated} unavailable={Boolean(this.historyOpenFailed)} />
 
         </section>
       );
@@ -9097,6 +9216,9 @@ class App extends React.Component {
               {(saveNotice || this.state.connectionNotice) && !this.state.showSettings && (
                 <div className="connection_notice" role="status">
                   <span>{saveNotice || this.state.connectionNotice}</span>
+                  {saveNotice && this.historyOpenFailed && !this.historyOpenFailed.missing && (
+                    <button type="button" className="text_action" onClick={this.retryHistory}>Retry</button>
+                  )}
                   {!saveNotice && scanAllDevices && <button type="button" className="text_action" onClick={scanAllDevices}>
                     Scan all devices
                   </button>}
@@ -9330,7 +9452,12 @@ class App extends React.Component {
               </label>
               <button type="button" className="backup_reset" disabled={this.state.backupBusy} onClick={this.resetLocalAppData}>Reset local data</button>
             </div>
-            <div className="backup_status" role="status">{this.state.backupMessage}</div>
+            <div className="backup_status" role="status">
+              {this.state.backupMessage}
+              {this.historyOpenFailed && !this.state.backupBusy && (
+                <div>{this.historyOpenFailed.message} · {this.historyOpenFailed.stage} · {APP_LAST_UPDATED_LABEL}</div>
+              )}
+            </div>
           </Dialog>
         ) : null}
 
@@ -9502,6 +9629,7 @@ class App extends React.Component {
                               onChange={(event) => this.updateSolveCommEditorDraftField("notes", event.target.value)}
                             /></label>
                           </div>
+                          {this.state.solveCommSaveFailed && <span role="alert">Couldn’t save. Your edit is still here.</span>}
                           <button
                             type="button"
                             className="solve_comm_overlay_edit solve_comm_overlay_save"
@@ -9522,14 +9650,10 @@ class App extends React.Component {
                             description: selectedSolveCommCardData.description,
                             libraryAlg: selectedSolveCommCardData.preferredAlg,
                             performedAlg: selectedSolveCommCardData.usedAlg,
-                            statusLabel: selectedSolveCommCardData.status === "mismatch"
-                              ? "Different"
-                              : selectedSolveCommCardData.status === "match"
-                                ? "Matched"
-                                : selectedSolveCommCardData.status === "missing"
-                                  ? "Missing"
-                                  : "",
-                            statusKey: selectedSolveCommCardData.status === "match"
+                            statusLabel: {
+                              match: "Matched", alternate: "Saved alternate", mismatch: "Different", missing: "Missing",
+                            }[selectedSolveCommCardData.status] || "",
+                            statusKey: ["match", "alternate"].includes(selectedSolveCommCardData.status)
                               ? "matched"
                               : selectedSolveCommCardData.status === "missing"
                                 ? "missing"

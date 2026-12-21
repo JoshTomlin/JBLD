@@ -126,6 +126,10 @@ JBLD imports existing `localStorage` history into PGlite before reclaiming space
 
 This browser database is the current source of truth. Clearing the application's site data removes it, so cross-device movement relies on the application's import and export tools.
 
+On browsers with Web Locks, [historyOwner.js](../website/src/utils/historyOwner.js) claims one exclusive lock for the lifetime of the window before React reads storage. Other windows wait for ownership. Older builds and browsers without Web Locks still need single-window use. Database reads fetch batches of 32 rows inside one transaction. The UI still retains the assembled history. Schema version 10 recognises existing projection markers so a v9 upgrade can skip already completed work.
+
+[historyStartup.js](../website/src/utils/historyStartup.js) distinguishes incomplete previews from temporary database failures. Startup keeps its original migration input across retries. A confirmed restore from a full backup can recover a missing database only if a second check inside the transaction finds no sessions. The normal startup merge then applies queued edits. A pending complete practice replacement takes priority over the corresponding backup section and is disclosed at confirmation. See the [review](REVIEW.md) for the support procedure and remaining limits.
+
 [`sessionChanges.js`](../website/src/utils/sessionChanges.js) records operations against session and solve IDs. Startup applies queued operations to complete database history. A normal switch changes the selected session ID. Adds, moves, edits and deletions update affected records. Explicit restore retains the bulk transaction. Sessions support names, tags and reversible archival. Moving a solve preserves its ID and timestamp.
 
 [`practiceRecovery.js`](../website/src/utils/practiceRecovery.js) queues changed attempts and deleted IDs separately from normal solves. It accepts older recovery snapshots and keeps a complete replacement for resets. A stale preview cannot overwrite the migrated practice history.
@@ -136,7 +140,9 @@ Backup version 4 includes practice history, settings, library, memo scheduling, 
 
 Session statistics use the complete loaded history, including after the `localStorage` session cache is compacted. Ao5, Ao12, and Ao50 use the latest 5, 12, and 50 attempts respectively, including DNFs, and trim 5% at each end rounded up. A DNF remaining after trimming makes the average DNF. Session and practice means and memo/execution averages use successful attempts with finite values. Practice uses the same average calculations as normal sessions.
 
-[`practiceInsights.js`](../website/src/utils/practiceInsights.js) groups physical cases by phase, buffer and directed targets where available. The recent comparison covers two groups of ten attempts. The speed ranking takes up to 50 comparable recorded solves, compares median execution or between-comm gaps to peers and scales the excess by frequency and `n / (n + 5)`. A first turn has no preceding gap. Confirmed case misses, retries, peeks and trace errors contribute separate practice suggestions. A DNF alone does not identify a failed case.
+[`practiceInsights.js`](../website/src/utils/practiceInsights.js) groups physical cases by phase, buffer and directed targets where available. The recent comparison covers two groups of ten attempts. The speed ranking takes up to 50 eligible solves and scales excess median time by frequency and `n / (n + 5)`. Each case and variant or gap context gets one median per solve. Execution uses recorded notation or move count as a fallback. Comparisons require two solves and five observations from other cases in the same phase and mode. Execution peers are within two moves. Gap peers share a context. A first turn has no preceding gap. Confirmed case misses, retries, peeks and trace errors contribute separate practice suggestions. A DNF alone does not identify a failed case.
+
+Trace records the first response and, when measured, its latency. Assisted and interrupted reads have no usable response time. Pasted and batched answers are excluded from individual weakness rankings. Memo stores the last 16 self-ratings per prompt with its scheduling data. Older records without timings or ratings stay unknown.
 
 ## Algorithm library and review
 

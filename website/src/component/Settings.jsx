@@ -25,50 +25,30 @@ class Setting extends React.Component {
   }
 
   constructor_func = (props) => {
-    let state =
-      localStorage.getItem("setting") === null
-        ? {
-            open: false,
-            setting_save_statue: "",
-            import_setting: {},
-            setting_save: {},
-            parse_with_letter_pair: true,
-            gen_with_move_count: true,
-            edge_buffer: "UF",
-            parity_edge_partner: "UR",
-            corner_buffer: "UFR",
-            cube_oreintation : "yellow-green",
-            scramble_type : "3x3",
-            GEN_PARSED_TO_CUBEDB: true,
-            letter_pair_dict: this.get_letter_pair_dict(),
-          }
-        : {
-            open: false,
-            setting_save_statue: "",
-            import_setting: {},
-            setting_save: {},
-            parse_with_letter_pair: props.cur_setting["PARSE_TO_LETTER_PAIR"],
-            gen_with_move_count: props.cur_setting["GEN_WITH_MOVE_COUNT"],
-            edge_buffer: props.cur_setting["EDGES_BUFFER"],
-            parity_edge_partner: props.cur_setting.PARITY_EDGE_PARTNER || "UR",
-            corner_buffer: props.cur_setting["CORNER_BUFFER"],
-            cube_oreintation : props.cur_setting["CUBE_OREINTATION"],
-            scramble_type : props.cur_setting["SCRAMBLE_TYPE"],
-            GEN_PARSED_TO_CUBEDB: true,
-            letter_pair_dict: JSON.parse(
-              props.cur_setting["LETTER_PAIRS_DICT"]
-            ),
-          };
-    return state;
-  };
-  componentDidMount() {
-    if (localStorage.getItem("setting") !== null) {
-      JSON.parse(localStorage.getItem("setting"));
-      this.props.export_setting(JSON.parse(localStorage.getItem("setting")));
-    } else {
-      this.handle_save_setting();
+    // Use the same settings as the active solver, including restored
+    // preferences that could not be mirrored into Web Storage.
+    const settings = props.cur_setting || {};
+    let letters = settings.LETTER_PAIRS_DICT;
+    if (typeof letters === "string") {
+      try { letters = JSON.parse(letters); } catch { letters = null; }
     }
-  }
+    return {
+      open: false,
+      setting_save_statue: "",
+      import_setting: {},
+      setting_save: {},
+      parse_with_letter_pair: settings.PARSE_TO_LETTER_PAIR ?? true,
+      gen_with_move_count: settings.GEN_WITH_MOVE_COUNT ?? true,
+      edge_buffer: settings.EDGES_BUFFER || "UF",
+      parity_edge_partner: settings.PARITY_EDGE_PARTNER || "UR",
+      corner_buffer: settings.CORNER_BUFFER || "UFR",
+      cube_oreintation: settings.CUBE_OREINTATION || "yellow-green",
+      scramble_type: settings.SCRAMBLE_TYPE || "3x3",
+      GEN_PARSED_TO_CUBEDB: settings.GEN_PARSED_TO_CUBEDB ?? true,
+      letter_pair_dict: letters && typeof letters === "object" && !Array.isArray(letters)
+        ? letters : this.get_letter_pair_dict(),
+    };
+  };
   updateSettingState = (nextState) => {
     this.setState(nextState, this.handle_save_setting);
   };
@@ -130,8 +110,6 @@ class Setting extends React.Component {
   };
   handle_reset_setting = () => {
     if (window.confirm("Are you sure you want to reset settings?")) {
-      console.log("here");
-      localStorage.removeItem("setting");
       const setting = {
         EDGES_BUFFER: "UF",
         PARITY_EDGE_PARTNER: "UR",
@@ -143,10 +121,8 @@ class Setting extends React.Component {
         ID: this.props.id,
         LETTER_PAIRS_DICT: JSON.stringify(this.get_letter_pair_dict()),
       };
-      this.setState({ setting_save: setting });
+      this.setState(this.constructor_func({ cur_setting: setting }));
       this.props.export_setting(setting);
-      this.setState({ setting_save_statue: "" });
-      window.location.reload();
     }
   };
   get_letter_pair_dict = () => ({ ...DEFAULT_LETTER_PAIRS });

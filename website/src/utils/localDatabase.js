@@ -12,7 +12,10 @@ import {
 } from "./algLibrarySpecialCases";
 
 const DATABASE_PATH = "idb://jbld-local-db";
-const SCHEMA_VERSION = 9;
+// Version 9 wrote its marker before completing all library column changes.
+// Starting with 10, the schema marker commits together with the last DDL.
+const SCHEMA_VERSION = 10;
+const HISTORY_PAGE_SIZE = 32;
 const LOCAL_APP_META_KEY = "jbld-local-app-meta";
 const LOCAL_ALG_LIBRARY_KEY = "jbld-local-alg-library";
 export const DEFAULT_ALG_LAST_SEEN_AT = "2026-01-01T00:00:00.000Z";
@@ -388,7 +391,8 @@ function toIsoDate(value, fallback = new Date().toISOString()) {
   }
 
   if (typeof value === "number" && Number.isFinite(value)) {
-    return new Date(value).toISOString();
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? fallback : parsed.toISOString();
   }
 
   if (typeof value === "string" && value.trim()) {
@@ -425,6 +429,13 @@ function quoteSqlString(value) {
 
 function optionalNumber(value) {
   return value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
+}
+
+// Older imported comms can have malformed offsets. Keep the reconstruction
+// verbatim, and only index values representable in a PostgreSQL integer.
+function positiveIndex(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null;
 }
 
 function summarizeSpecialCounts(commStats) {
@@ -501,7 +512,7 @@ function buildCommRows(solve) {
     return {
       id: `${solveId}-comm-${index + 1}`,
       solve_id: solveId,
-      comm_index: Number(comm && comm.comm_index) || index + 1,
+      comm_index: positiveIndex(comm?.comm_index) || index + 1,
       case_id: caseId,
       phase: comm && comm.phase ? comm.phase : "unknown",
       special_type: comm?.special_type === "rotation" ? "twist" : comm?.special_type || null,
@@ -509,12 +520,12 @@ function buildCommRows(solve) {
       target_a: comm && comm.target_a ? comm.target_a : null,
       target_b: comm && comm.target_b ? comm.target_b : null,
       alg_used_text: comm && comm.alg ? comm.alg : "",
-      alg_length: Number(comm && comm.alg_length) || splitMoves(comm && comm.alg).length,
+      alg_length: positiveIndex(comm?.alg_length) || splitMoves(comm?.alg).length,
       // The timeline starts at the first turn, so the first pause was never measured.
       recog_time: index === 0 ? null : optionalNumber(comm?.recog_time),
       exec_time: optionalNumber(comm?.exec_time),
-      move_start_index: Number(comm && comm.move_start_index) || null,
-      move_end_index: Number(comm && comm.move_end_index) || null,
+      move_start_index: positiveIndex(comm?.move_start_index),
+      move_end_index: positiveIndex(comm?.move_end_index),
       was_best_alg: null,
       is_recognized: Boolean(comm?.phase && comm.phase !== "unknown"),
       is_success: null, // A recognised move window alone does not prove the intended case.
@@ -572,15 +583,8 @@ function fromSolveRow(row) {
   };
 }
 
-function fromSessionRows(sessionRows, solveRows) {
-  const solvesBySessionId = (Array.isArray(solveRows) ? solveRows : []).reduce((acc, row) => {
-    const next = acc[row.session_id] || [];
-    next.push(fromSolveRow(row));
-    acc[row.session_id] = next;
-    return acc;
-  }, Object.create(null));
-
-  return (Array.isArray(sessionRows) ? sessionRows : []).map((row) => ({
+function fromSessionRow(row) {
+  return {
     id: row.id,
     name: row.name || "Session",
     tags: safeJsonParse(row.tags_json, []),
@@ -589,21 +593,38 @@ function fromSessionRows(sessionRows, solveRows) {
     scrambleType: row.scramble_type || "3x3",
     createdAt: toTimestamp(row.created_at),
     updatedAt: toTimestamp(row.updated_at),
-    solves: (solvesBySessionId[row.id] || []).sort((a, b) => (a.date || 0) - (b.date || 0)),
-  }));
+    solves: [],
+  };
+}
+
+function databaseError(error, stage) {
+  // Preserve native DOMException names and PostgreSQL error codes for
+  // diagnostics. Some browser exceptions are read-only.
+  if (error && typeof error === "object" && Object.isExtensible(error)) {
+    error.jbldStage = stage;
+    return error;
+  }
+  const wrapped = new Error(error?.message || String(error));
+  wrapped.name = error?.name || "Error";
+  wrapped.code = error?.code;
+  wrapped.cause = error;
+  wrapped.jbldStage = stage;
+  return wrapped;
 }
 
 async function getDatabase() {
   if (!dbPromise) {
+    let stage = "runtime";
     dbPromise = Promise.resolve().then(async () => {
       const PGlite = await loadPGliteConstructor();
+      stage = "open";
       const db = new PGlite(DATABASE_PATH);
       await db.waitReady;
       return db;
     }).catch((error) => {
       // A transient open failure should not poison every later save in this tab.
       dbPromise = null;
-      throw error;
+      throw databaseError(error, stage);
     });
   }
 
@@ -611,14 +632,27 @@ async function getDatabase() {
   if (!migrationPromise) {
     migrationPromise = runMigrations(db).catch((error) => {
       migrationPromise = null;
-      throw error;
+      throw databaseError(error, "migration");
     });
   }
   await migrationPromise;
   return db;
 }
 
-async function runMigrations(db) {
+// PGlite receives each query result as a single byte buffer. A cursor bounds
+// both that buffer and the unparsed JSON strings retained during hydration.
+// The caller owns the transaction so its reads see one consistent history.
+async function readHistoryPages(tx, select, consume) {
+  await tx.exec(`DECLARE jbld_history NO SCROLL CURSOR FOR ${select}`);
+  for (;;) {
+    const { rows } = await tx.query(`FETCH FORWARD ${HISTORY_PAGE_SIZE} FROM jbld_history`);
+    if (rows.length) await consume(rows);
+    if (rows.length < HISTORY_PAGE_SIZE) break;
+  }
+  await tx.exec("CLOSE jbld_history");
+}
+
+async function upgradeSchema(db) {
   await db.exec(`
     CREATE TABLE IF NOT EXISTS app_meta (
       key TEXT PRIMARY KEY,
@@ -737,14 +771,6 @@ async function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS alg_library_entries_piece_type_idx
       ON alg_library_entries (piece_type, case_code);
 
-    INSERT INTO app_meta (key, value_json)
-    VALUES ('schema_version', ${quoteSqlString(JSON.stringify(SCHEMA_VERSION))})
-    ON CONFLICT (key) DO UPDATE
-      SET value_json = EXCLUDED.value_json,
-          updated_at = timezone('utc', now());
-  `);
-
-  await db.exec(`
     ALTER TABLE IF EXISTS alg_library_entries
       ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
     ALTER TABLE IF EXISTS alg_library_entries
@@ -792,12 +818,38 @@ async function runMigrations(db) {
 
     DELETE FROM alg_library_entries
     WHERE piece_type IN ('corner_memo', 'edge_memo');
+
+    INSERT INTO app_meta (key, value_json)
+    VALUES ('schema_version', ${quoteSqlString(JSON.stringify(SCHEMA_VERSION))})
+    ON CONFLICT (key) DO UPDATE
+      SET value_json = EXCLUDED.value_json,
+          updated_at = timezone('utc', now());
   `);
+}
+
+async function runMigrations(db) {
+  const projectionKey = "comm_projection_v2";
+  const repairKey = "repaired_library_algorithms_v2";
+  const markers = await db.transaction(async (tx) => {
+    const exists = await tx.query("SELECT to_regclass('app_meta') IS NOT NULL AS present");
+    if (!exists.rows[0].present) return new Map();
+    const { rows } = await tx.query("SELECT key, value_json FROM app_meta WHERE key = ANY($1::text[])",
+      [["schema_version", projectionKey, repairKey]]);
+    return new Map(rows.map((row) => [row.key, row.value_json]));
+  });
+  const version = Number(markers.get("schema_version"));
+  if (version === 9 && markers.has(projectionKey)) {
+    // The v9 projection ran after the last library migration. Reusing that
+    // work avoids refilling intentionally cleared fields from older aliases.
+    await db.query("UPDATE app_meta SET value_json = $1, updated_at = now() WHERE key = 'schema_version'",
+      [JSON.stringify(SCHEMA_VERSION)]);
+  } else if (!Number.isFinite(version) || version < SCHEMA_VERSION) {
+    await upgradeSchema(db);
+  }
 
   // Reindex existing comms from their untouched reconstruction JSON. The old
   // side tables mixed display letters into identities and counted twists as zero.
-  const projectionKey = "comm_projection_v2";
-  if (!(await db.query("SELECT 1 FROM app_meta WHERE key = $1", [projectionKey])).rows.length) {
+  if (!markers.has(projectionKey)) {
     await persistTransaction(db, async (tx) => {
       await tx.exec(`
         ALTER TABLE solve_comms ADD COLUMN IF NOT EXISTS is_recognized BOOLEAN NOT NULL DEFAULT false;
@@ -806,21 +858,14 @@ async function runMigrations(db) {
         DELETE FROM solve_comms;
         DELETE FROM comm_cases;
       `);
-      let cursor = null;
-      for (;;) {
-        const { rows } = await tx.query(
-          "SELECT id, comm_stats_json, result_json FROM solves WHERE ($1::text IS NULL OR id > $1) ORDER BY id LIMIT 128",
-          [cursor]
-        );
-        if (!rows.length) break;
+      await readHistoryPages(tx, "SELECT id, comm_stats_json, result_json FROM solves", async (rows) => {
         const comms = rows.flatMap((row) => buildCommRows({
           id: row.id,
           comm_stats: safeJsonParse(row.comm_stats_json, []),
           recordingContext: safeJsonParse(row.result_json, {})?.recordingContext,
         }));
         await insertCommRows(tx, comms);
-        cursor = rows[rows.length - 1].id;
-      }
+      });
       await tx.exec(`
         UPDATE solves SET twist_count = counts.n
         FROM (SELECT solve_id, COUNT(*)::int AS n FROM solve_comms
@@ -831,9 +876,7 @@ async function runMigrations(db) {
     });
   }
 
-  const repairKey = "repaired_library_algorithms_v2";
-  const completed = await db.query("SELECT 1 FROM app_meta WHERE key = $1", [repairKey]);
-  if (!completed.rows.length) {
+  if (!markers.has(repairKey)) {
     await persistTransaction(db, async (tx) => {
       const { rows } = await tx.query("SELECT id, piece_type, case_code, description, alg FROM alg_library_entries");
       for (const row of rows) {
@@ -853,23 +896,22 @@ async function runMigrations(db) {
 
 export async function loadDatasetFromDatabase() {
   const db = await getDatabase();
-  const [sessionResult, solveResult, metaResult] = await Promise.all([
-    db.query("SELECT * FROM sessions ORDER BY created_at ASC"),
-    db.query("SELECT * FROM solves ORDER BY recorded_at ASC"),
-    db.query("SELECT value_json FROM app_meta WHERE key = $1", ["active_session_id"]),
-  ]);
-
-  const sessions = fromSessionRows(sessionResult.rows, solveResult.rows);
-  const activeSessionIdRow = metaResult.rows && metaResult.rows[0];
-  const activeSessionId = activeSessionIdRow
-    ? safeJsonParse(activeSessionIdRow.value_json, null)
-    : null;
-
-  return {
-    sessions,
-    activeSessionId:
-      activeSessionId || (sessions.length > 0 ? sessions[0].id : null),
-  };
+  return db.transaction(async (tx) => {
+    const result = await tx.query("SELECT * FROM sessions ORDER BY created_at ASC");
+    const sessions = result.rows.map(fromSessionRow);
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    await readHistoryPages(tx, `
+      SELECT id, session_id, recorded_at, updated_at, time_total, time_memo, time_exec, fluidness,
+             result_json, dnf, scramble, solve_alg, txt_solve, link, cube_orientation,
+             comm_stats_json, move_timeline_json, parse_error
+      FROM solves ORDER BY recorded_at ASC
+    `, (rows) => {
+      for (const row of rows) byId.get(row.session_id).solves.push(fromSolveRow(row));
+    });
+    const meta = await tx.query("SELECT value_json FROM app_meta WHERE key = $1", ["active_session_id"]);
+    const activeSessionId = safeJsonParse(meta.rows[0]?.value_json, null);
+    return { sessions, activeSessionId: activeSessionId || sessions[0]?.id || null };
+  });
 }
 
 // PGlite 0.5.2 commits transaction() with its in-transaction flag still set,
@@ -943,30 +985,41 @@ async function insertHistoryRows(tx, sessionRows, solveRows, commRows, upsert = 
   await insertCommRows(tx, commRows);
 }
 
+function isIncompleteSession(session) {
+  return session.incomplete || session.solveCount > (session.solves || []).length;
+}
+
 // Only initial import and an explicit restore replace the complete history.
 async function writeDataset(tx, { sessions, activeSessionId }) {
-  const sessionRows = [];
-  const solveRows = [];
-  const commRows = [];
-  for (const [sessionIndex, session] of sessions.entries()) {
-    if (session.incomplete || session.solveCount > (session.solves || []).length) throw new Error("Session summary has incomplete history.");
-    const sessionId = String(session.id ?? `session-restored-${sessionIndex}`);
-    sessionRows.push(buildSessionRow(session, sessionId));
-    for (const [index, solve] of (session.solves || []).entries()) {
-      const record = solve.id == null || solve.id === ""
-        ? { ...solve, id: `solve-restored-${sessionId}-${index}` }
-        : solve;
-      solveRows.push(buildSolveRow(record, sessionId));
-      for (const comm of buildCommRows(record)) commRows.push(comm);
-    }
-  }
+  if (sessions.some(isIncompleteSession)) throw new Error("Session summary has incomplete history.");
+  const sessionRows = sessions.map((session, index) =>
+    buildSessionRow(session, String(session.id ?? `session-restored-${index}`)));
   await tx.exec(`
     DELETE FROM solve_comms;
     DELETE FROM solves;
     DELETE FROM comm_cases;
     DELETE FROM sessions;
   `);
-  await insertHistoryRows(tx, sessionRows, solveRows, commRows);
+  await insertHistoryRows(tx, sessionRows, [], []);
+  // Serialize one batch of recordings and their derived comms at a time.
+  // The calling transaction still covers the entire backup.
+  const solves = [];
+  const flush = async () => {
+    await insertHistoryRows(tx, [], solves.map(({ solve, sessionId }) => buildSolveRow(solve, sessionId)),
+      solves.flatMap(({ solve }) => buildCommRows(solve)));
+    solves.length = 0;
+  };
+  for (const [sessionIndex, session] of sessions.entries()) {
+    const sessionId = sessionRows[sessionIndex].id;
+    for (const [index, solve] of (session.solves || []).entries()) {
+      const record = solve.id == null || solve.id === ""
+        ? { ...solve, id: `solve-restored-${sessionId}-${index}` }
+        : solve;
+      solves.push({ solve: record, sessionId });
+      if (solves.length === HISTORY_PAGE_SIZE) await flush();
+    }
+  }
+  if (solves.length) await flush();
   await writeActiveSessionId(tx, activeSessionId);
 }
 
@@ -998,26 +1051,35 @@ export async function persistDatasetToDatabase({ sessions, activeSessionId }) {
   await persistTransaction(db, (tx) => writeDataset(tx, { sessions: Array.isArray(sessions) ? sessions : [], activeSessionId }));
 }
 
-export async function bootstrapLegacyStorageIntoDatabase({ sessions, activeSessionId }) {
-  const db = await getDatabase();
-  const existingSessions = await db.query("SELECT COUNT(*)::int AS count FROM sessions");
-  const rowCount =
-    existingSessions.rows && existingSessions.rows[0] && Number(existingSessions.rows[0].count);
-
-  if (rowCount > 0) {
-    // A compact recovery cache cannot contain a newer result annotation.
-    if (!(sessions || []).some((session) => session.solves?.length)) return loadDatasetFromDatabase();
-    // Older database versions dropped result annotations. Recover them from the
-    // existing browser cache on upgrade, and recover newer edits interrupted
-    // before their asynchronous database write completed.
-    const storedResults = new Map((await db.query("SELECT id, result_json, updated_at FROM solves")).rows.map((row) => [row.id, row]));
-    for (const session of sessions || []) {
-      for (const solve of session.solves || []) {
-        if (!solve.id || !("dnf_reason" in solve || "result_penalty" in solve)) continue;
-        const stored = storedResults.get(String(solve.id));
-        if (!stored || (stored.result_json !== "{}" && toTimestamp(stored.updated_at) >= toTimestamp(solve.updatedAt || solve.date))) continue;
-        const previous = safeJsonParse(stored.result_json, {});
-        await db.query(
+// Recover result annotations dropped by older schemas and newer edits made
+// just before an interrupted save. Avoid fetching every recording twice.
+async function recoverLegacyResults(db, sessions) {
+  const candidates = new Map();
+  for (const session of sessions) {
+    for (const solve of session.solves || []) {
+      if (!solve?.id || !("dnf_reason" in solve || "result_penalty" in solve)) continue;
+      candidates.set(String(solve.id), solve);
+    }
+  }
+  if (!candidates.size) return;
+  const ids = [...candidates.keys()];
+  await persistTransaction(db, async (tx) => {
+    for (let start = 0; start < ids.length; start += HISTORY_PAGE_SIZE) {
+      const page = ids.slice(start, start + HISTORY_PAGE_SIZE);
+      const dates = page.map((id) => {
+        const solve = candidates.get(id);
+        return toIsoDate(solve.updatedAt || solve.date, null);
+      });
+      const { rows } = await tx.query(
+        `SELECT s.id, s.result_json, s.updated_at FROM solves s
+         JOIN unnest($1::text[], $2::timestamptz[]) AS old(id, edited_at) ON s.id = old.id
+         WHERE s.result_json = '{}' OR s.updated_at < old.edited_at`,
+        [page, dates]
+      );
+      for (const stored of rows) {
+        const solve = candidates.get(stored.id);
+        const previous = safeJsonParse(stored.result_json, {}) || {};
+        await tx.query(
           `UPDATE solves SET result_json = $2,
              time_total = CASE WHEN updated_at < $5::timestamptz THEN $3 ELSE time_total END,
              dnf = CASE WHEN updated_at < $5::timestamptz THEN $4 ELSE dnf END,
@@ -1033,14 +1095,28 @@ export async function bootstrapLegacyStorageIntoDatabase({ sessions, activeSessi
             dnf_reason: solve.dnf_reason || "",
             result_penalty: Number(solve.result_penalty) === 2 ? 2 : 0,
             unpenalized_time: solve.unpenalized_time ?? null,
-          }), Number(solve.time_solve) || 0, isDnfValue(solve.DNF), toIsoDate(solve.updatedAt || solve.date)]
+          }), Number(solve.time_solve) || 0, isDnfValue(solve.DNF), toIsoDate(solve.updatedAt || solve.date, stored.updated_at)]
         );
       }
     }
-    return loadDatasetFromDatabase();
-  }
+  });
+}
 
-  await persistDatasetToDatabase({ sessions, activeSessionId });
+export async function bootstrapLegacyStorageIntoDatabase({ sessions = [], activeSessionId }) {
+  const db = await getDatabase();
+  const existing = await db.query("SELECT 1 FROM sessions LIMIT 1");
+  if (existing.rows.length) {
+    await recoverLegacyResults(db, sessions);
+  } else {
+    if (sessions.some(isIncompleteSession)) {
+      // The database opened, but the preview lacks the actual solves. Let
+      // the caller offer a confirmed restore without seeding empty sessions.
+      const error = new Error("Session summary has incomplete history.");
+      error.code = "INCOMPLETE_SESSION_PREVIEW";
+      throw databaseError(error, "session-import");
+    }
+    await persistDatasetToDatabase({ sessions, activeSessionId });
+  }
   return loadDatasetFromDatabase();
 }
 
@@ -1050,10 +1126,12 @@ let practiceSnapshot = null;
 
 export async function loadPracticeSolvesFromDatabase() {
   const db = await getDatabase();
-  const result = await db.query("SELECT id, position, record_json FROM practice_solves ORDER BY position ASC");
-  practiceSnapshot = new Map(result.rows.map((row) => [
-    row.id, { position: row.position, solve: JSON.parse(row.record_json) },
-  ]));
+  const next = new Map();
+  await db.transaction((tx) => readHistoryPages(tx,
+    "SELECT id, position, record_json FROM practice_solves ORDER BY position ASC", (rows) => {
+      for (const row of rows) next.set(row.id, { position: row.position, solve: JSON.parse(row.record_json) });
+    }));
+  practiceSnapshot = next;
   return [...practiceSnapshot.values()].map(({ solve }) => solve);
 }
 
@@ -1070,9 +1148,9 @@ async function writePracticeSolves(tx, practiceSolves, previous = null) {
     const old = previous?.get(id);
     // Leave gaps on deletion so later solves retain their positions.
     position = Math.max(position + 1, old?.position ?? 0);
-    next.set(id, { solve, position });
+    next.set(id, { solve: id === solve.id ? solve : { ...solve, id }, position });
     if (!old || old.solve !== solve || old.position !== position) {
-      changed.push({ id, position, record_json: JSON.stringify({ ...solve, id }) });
+      changed.push(id);
     }
   }
   if (previous?.size && next.size) {
@@ -1086,9 +1164,15 @@ async function writePracticeSolves(tx, practiceSolves, previous = null) {
       ["practice_storage_migrated", "true"]
     );
   }
-  await insertRows(tx, "practice_solves", ["id", "position", "record_json"], changed,
-    `ON CONFLICT (id) DO UPDATE SET position = EXCLUDED.position, record_json = EXCLUDED.record_json
-     WHERE practice_solves.position <> EXCLUDED.position OR practice_solves.record_json <> EXCLUDED.record_json`);
+  for (let offset = 0; offset < changed.length; offset += HISTORY_PAGE_SIZE) {
+    const page = changed.slice(offset, offset + HISTORY_PAGE_SIZE).map((id) => {
+      const { solve, position } = next.get(id);
+      return { id, position, record_json: JSON.stringify(solve) };
+    });
+    await insertRows(tx, "practice_solves", ["id", "position", "record_json"], page,
+      `ON CONFLICT (id) DO UPDATE SET position = EXCLUDED.position, record_json = EXCLUDED.record_json
+       WHERE practice_solves.position <> EXCLUDED.position OR practice_solves.record_json <> EXCLUDED.record_json`);
+  }
   return next;
 }
 
@@ -1108,14 +1192,21 @@ export async function bootstrapPracticeStorageIntoDatabase(legacySolves = [], re
   ]);
   const firstImport = !migrated.rows.length;
   if (firstImport || recovery) {
-    const storedSolves = await loadPracticeSolvesFromDatabase();
+    const storedSolves = recovery?.complete ? [] : await loadPracticeSolvesFromDatabase();
     // Import legacy history once. On subsequent starts the preview can contain
     // stale edits or deleted attempts, so only apply the pending operations.
     const base = firstImport ? applyPracticeRecovery(storedSolves, { solves: legacySolves }) : storedSolves;
     const pending = recovery && { ...recovery, solves: recovery.solves ?? legacySolves };
     const recoveredSolves = applyPracticeRecovery(base, pending);
     const previous = firstImport || pending?.complete ? null : practiceSnapshot;
-    await persistTransaction(db, (tx) => writePracticeSolves(tx, recoveredSolves, previous));
+    let next;
+    await persistTransaction(db, async (tx) => {
+      next = await writePracticeSolves(tx, recoveredSolves, previous);
+    });
+    // The snapshot now contains the same IDs and order as the committed rows.
+    // Avoid a second full read while the original history is still in memory.
+    practiceSnapshot = next;
+    return [...next.values()].map(({ solve }) => solve);
   }
   return loadPracticeSolvesFromDatabase();
 }
@@ -1162,7 +1253,8 @@ async function writeAlgLibraryEntries(tx, normalizedEntries, sourceEntries) {
       id: current ? current.id : entry.id,
       comm_notation: entry.description,
       expanded_alg: entry.alg,
-      // Excel exports omit alternates. JSON backups can explicitly clear them.
+      // Legacy or blank workbook columns preserve device alternates. JSON
+      // backups can explicitly clear them.
       alternate_algs: current && !casesWithAlternates.has(key)
         ? current.alternate_algs
         : serializeAlternateAlgs(entry.alternate_algs),
@@ -1186,9 +1278,14 @@ async function writeAlgLibraryEntries(tx, normalizedEntries, sourceEntries) {
 }
 
 // A failed restore must keep the original sessions, practice and algorithms together.
-export async function restoreBackupToDatabase({ sessions, activeSessionId, practiceSolves, algLibraryEntries, legacyBundle }, onProgress = () => {}) {
+export async function restoreBackupToDatabase({
+  sessions, activeSessionId, practiceSolves, algLibraryEntries, legacyBundle, onlyIfNoSessions = false,
+}, onProgress = () => {}) {
   const db = await getDatabase();
   await persistTransaction(db, async (tx) => {
+    if (onlyIfNoSessions && (await tx.query("SELECT 1 FROM sessions LIMIT 1")).rows.length) {
+      throw new Error("Session history is available again. Reopen JBLD before restoring a backup.");
+    }
     onProgress("Restoring solves…");
     await writeDataset(tx, { sessions, activeSessionId });
     if (practiceSolves !== undefined) await writePracticeSolves(tx, practiceSolves);
@@ -1234,22 +1331,50 @@ export async function importAlgLibraryEntries(entries = [], { strict = false } =
   }
 }
 
+const isBundled = (entry) => String(entry.sheet_name || "").startsWith("bundled-");
+
 // Older builds used the localStorage fallback when CRA could not load PGlite.
 // Restore those edits after seeding defaults, once, without deleting the cache.
 export async function bootstrapFallbackAlgLibrary() {
-  await getDatabase();
+  const db = await getDatabase();
   const key = "fallback_alg_library_migrated";
-  if (await getLocalAppMetaValue(key, false)) return;
-  const entries = readFallbackAlgLibraryEntries();
-  if (entries.length) {
-    const version = readFallbackAppMeta()?.alg_library_seed_version;
-    const restored = !version || version === "2026-06-19-v5" ? repairLegacyBundle(entries) : entries;
-    await importAlgLibraryEntries(restored, { strict: true });
-  }
-  await setLocalAppMetaValue(key, true);
+  if ((await db.query("SELECT 1 FROM app_meta WHERE key = $1 AND value_json = 'true'", [key])).rows.length) return;
+  const raw = readLocalJson(LOCAL_ALG_LIBRARY_KEY, []);
+  const source = Array.isArray(raw) ? raw.filter(Boolean) : [];
+  const entries = mergeAlgLibraryEntries(source);
+  const version = readFallbackAppMeta()?.alg_library_seed_version;
+  const restored = !version || version === "2026-06-19-v5" ? repairLegacyBundle(entries) : entries;
+  await persistTransaction(db, async (tx) => {
+    if (restored.length) {
+      // The old cache can outlive a workbook import or an interrupted
+      // migration. Only an explicit, newer timestamp can supersede an edit.
+      const { rows } = await tx.query(
+        "SELECT *, updated_at > created_at AS edited FROM alg_library_entries"
+      );
+      const byCase = new Map(rows.map((entry) => [buildAlgLibraryCaseKey(entry), entry]));
+      const ids = new Set(rows.map((entry) => entry.id));
+      const dates = new Map(source.map((entry) => [buildAlgLibraryCaseKey(entry), toTimestamp(entry.updated_at, 0)]));
+      const defaults = new Map(mergeAlgLibraryEntries(getBundledAlgLibraryEntries())
+        .map((entry) => [buildAlgLibraryCaseKey(entry), entry]));
+      const applicable = restored.filter((entry) => {
+        const caseKey = buildAlgLibraryCaseKey(entry);
+        const current = byCase.get(caseKey);
+        if (!current) return !ids.has(entry.id);
+        if (!isBundled(current)) return false;
+        if (!current.edited || dates.get(caseKey) > toTimestamp(current.updated_at)) return true;
+        const seed = defaults.get(caseKey);
+        return seed && ["description", "alg", "memo_word", "category", "notes"].every(
+          (field) => current[field] === seed[field]
+        ) && !normalizeAlternateAlgs(current.alternate_algs).length;
+      });
+      await writeAlgLibraryEntries(tx, applicable, source);
+    }
+    // Commit the marker and assignments together. Retain the old cache for
+    // recovery but never treat it as a destination for a new user edit.
+    await tx.query(`INSERT INTO app_meta (key, value_json) VALUES ($1, 'true')
+      ON CONFLICT (key) DO UPDATE SET value_json = 'true'`, [key]);
+  });
 }
-
-const isBundled = (entry) => String(entry.sheet_name || "").startsWith("bundled-");
 
 function repairLegacyBundle(saved) {
   if (!saved.some(isBundled)) return saved;
@@ -1459,95 +1584,43 @@ export async function getAlgLibraryEntries(options = {}) {
 }
 
 export async function updateAlgLibraryMemo(id, memoWord) {
-  const word = String(memoWord || "").trim();
-  const db = await getDatabase().catch(() => null);
-  if (db) {
-    const result = await db.query(
-      `UPDATE alg_library_entries SET memo_word = NULLIF($2, ''), updated_at = timezone('utc', now())
-       WHERE id = $1 RETURNING *`, [id, word]
-    );
-    if (result.rows.length) return normalizeAlgLibraryEntry(result.rows[0]);
-  }
-  const entries = readFallbackAlgLibraryEntries();
-  const index = entries.findIndex((entry) => entry.id === id);
-  if (index < 0) throw new Error("This algorithm library entry could not be found.");
-  const saved = normalizeAlgLibraryEntry({ ...entries[index], memo_word: word, updated_at: new Date().toISOString() });
-  entries[index] = saved;
-  writeFallbackAlgLibraryEntries(entries);
-  return saved;
+  return updateAlgLibraryEntry(id, { memoWord: String(memoWord || "").trim() });
 }
 
 export async function updateAlgLibraryEntry(id, updates = {}) {
   const normalizedId = String(id || "");
-  if (!normalizedId) {
-    throw new Error("An alg library entry id is required.");
-  }
+  if (!normalizedId) throw new Error("An alg library entry id is required.");
 
-  const fields = {
-    description: typeof updates.description === "string" ? updates.description : "",
-    alg: typeof updates.alg === "string" ? updates.alg : "",
-    memo_word: typeof updates.memoWord === "string" ? updates.memoWord : "",
-    category: typeof updates.category === "string" ? updates.category : "",
-    notes: typeof updates.notes === "string" ? updates.notes : "",
-    alternate_algs:
-      Object.prototype.hasOwnProperty.call(updates, "alternateAlgs") ||
-      Object.prototype.hasOwnProperty.call(updates, "alternate_algs")
-        ? serializeAlternateAlgs(updates.alternateAlgs || updates.alternate_algs)
-        : null,
-  };
-  try {
-    const db = await getDatabase();
-    const result = await db.query(
-      `UPDATE alg_library_entries
-       SET description = $2,
-           alg = $3,
-           memo_word = NULLIF($4, ''),
-           category = NULLIF($5, ''),
-           notes = NULLIF($6, ''),
-           alternate_algs = COALESCE($7, alternate_algs),
-           updated_at = timezone('utc', now())
-       WHERE id = $1
-       RETURNING id, piece_type, sheet_name, row_index, case_code, description, alg, memo_word, category, notes, alternate_algs, last_seen_at, updated_at`,
-      [
-        normalizedId,
-        fields.description,
-        fields.alg,
-        fields.memo_word || "",
-        fields.category,
-        fields.notes,
-        fields.alternate_algs,
-      ]
-    );
-
-    if (!result.rows || !result.rows.length) {
-      throw new Error("The selected alg library entry could not be found.");
-    }
-
-    return normalizeAlgLibraryEntry(result.rows[0]);
-  } catch (_error) {
-    const entries = readFallbackAlgLibraryEntries();
-    const entryIndex = entries.findIndex((entry) => entry.id === normalizedId);
-    if (entryIndex < 0) {
-      throw new Error("The selected alg library entry could not be found.");
-    }
-
-    const nextEntry = normalizeAlgLibraryEntry({
-      ...entries[entryIndex],
-      description: fields.description,
-      alg: fields.alg,
-      memo_word: fields.memo_word || null,
-      category: fields.category || null,
-      notes: fields.notes || null,
-      alternate_algs:
-        fields.alternate_algs === null
-          ? entries[entryIndex].alternate_algs
-          : normalizeAlternateAlgs(fields.alternate_algs),
-      updated_at: new Date().toISOString(),
-    });
-    entries[entryIndex] = nextEntry;
-    writeFallbackAlgLibraryEntries(entries);
-    return nextEntry;
-  }
+  // Unspecified fields stay untouched. An explicit empty string clears the
+  // field, including its legacy alias, so a later upgrade cannot revive it.
+  const text = (value) => typeof value === "string" ? value : null;
+  const replaceAlternates = Object.prototype.hasOwnProperty.call(updates, "alternateAlgs") ||
+    Object.prototype.hasOwnProperty.call(updates, "alternate_algs");
+  // Editing an obsolete fallback copy would report success but lose the edit
+  // on reopen. Only acknowledge updates returned by the primary database.
+  const db = await getDatabase();
+  const result = await db.query(
+    `UPDATE alg_library_entries
+     SET description = COALESCE($2, description),
+         comm_notation = COALESCE($2, comm_notation),
+         alg = COALESCE($3, alg),
+         expanded_alg = COALESCE($3, expanded_alg),
+         memo_word = NULLIF(COALESCE($4, memo_word), ''),
+         category = NULLIF(COALESCE($5, category), ''),
+         notes = NULLIF(COALESCE($6, notes), ''),
+         alternate_algs = COALESCE($7, alternate_algs),
+         updated_at = timezone('utc', now())
+     WHERE id = $1
+     RETURNING id, piece_type, sheet_name, row_index, case_code, description, alg,
+               memo_word, category, notes, alternate_algs, last_seen_at, updated_at`,
+    [
+      normalizedId, text(updates.description), text(updates.alg), text(updates.memoWord ?? updates.memo_word),
+      text(updates.category), text(updates.notes),
+      replaceAlternates ? serializeAlternateAlgs(updates.alternateAlgs ?? updates.alternate_algs) : null,
+    ]
+  );
+  if (!result.rows.length) throw new Error("The selected alg library entry could not be found.");
+  return normalizeAlgLibraryEntry(result.rows[0]);
 }
 
 function normalizeAlgLibraryCaseRefs(caseRefs = []) {
@@ -1627,44 +1700,24 @@ export async function markAlgLibraryEntriesSeen(caseRefs = [], seenAt = Date.now
   }
 
   const seenAtIso = toIsoDate(seenAt, new Date().toISOString());
-  try {
-    const db = await getDatabase();
-    const conditions = [];
-    const params = [seenAtIso];
-    uniqueRefs.forEach((entry, index) => {
-      const base = index * 2 + 2;
-      conditions.push(`(piece_type = $${base} AND case_code = $${base + 1})`);
-      params.push(entry.pieceType, entry.caseCode);
-    });
+  const db = await getDatabase();
+  const conditions = [];
+  const params = [seenAtIso];
+  uniqueRefs.forEach((entry, index) => {
+    const base = index * 2 + 2;
+    conditions.push(`(piece_type = $${base} AND case_code = $${base + 1})`);
+    params.push(entry.pieceType, entry.caseCode);
+  });
 
-    const result = await db.query(
-      `UPDATE alg_library_entries
-       SET last_seen_at = $1
-       WHERE ${conditions.join(" OR ")}
-       RETURNING id, piece_type, sheet_name, row_index, case_code, description, alg, memo_word, category, notes, alternate_algs, last_seen_at, updated_at`,
-      params
-    );
+  const result = await db.query(
+    `UPDATE alg_library_entries
+     SET last_seen_at = GREATEST(last_seen_at, $1)
+     WHERE ${conditions.join(" OR ")}
+     RETURNING id, piece_type, sheet_name, row_index, case_code, description, alg, memo_word, category, notes, alternate_algs, last_seen_at, updated_at`,
+    params
+  );
 
-    return (result.rows || []).map(normalizeAlgLibraryEntry);
-  } catch (_error) {
-    const keys = new Set(uniqueRefs.map((entry) => `${entry.pieceType}:${entry.caseCode}`));
-    const entries = readFallbackAlgLibraryEntries();
-    const updatedEntries = [];
-    const nextEntries = entries.map((entry) => {
-      if (!keys.has(`${entry.piece_type}:${entry.case_code}`)) {
-        return entry;
-      }
-
-      const nextEntry = normalizeAlgLibraryEntry({
-        ...entry,
-        last_seen_at: seenAtIso,
-      });
-      updatedEntries.push(nextEntry);
-      return nextEntry;
-    });
-    writeFallbackAlgLibraryEntries(nextEntries);
-    return updatedEntries;
-  }
+  return (result.rows || []).map(normalizeAlgLibraryEntry);
 }
 
 export async function getAlgLibrarySummary(limit = 6) {

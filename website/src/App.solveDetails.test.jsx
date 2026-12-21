@@ -37,6 +37,7 @@ jest.mock("./utils/localDatabase", () => ({
   restoreBackupToDatabase: jest.fn(() => Promise.resolve()),
   persistSessionChangesToDatabase: jest.fn(() => Promise.resolve()),
   persistPracticeSolvesToDatabase: jest.fn(() => Promise.resolve()),
+  updateAlgLibraryEntry: jest.fn(),
 }));
 
 jest.mock("gan-web-bluetooth", () => ({
@@ -84,12 +85,14 @@ import { normalizeForOrientation } from "./utils/localCommParser";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
 import {
   bootstrapLegacyStorageIntoDatabase,
+  bootstrapFallbackAlgLibrary,
   bootstrapPracticeStorageIntoDatabase,
   getAlgLibraryEntries,
   getBackupAlgLibraryEntries,
   restoreBackupToDatabase,
   persistSessionChangesToDatabase,
   persistPracticeSolvesToDatabase,
+  updateAlgLibraryEntry,
 } from "./utils/localDatabase";
 import { renderToStaticMarkup } from "react-dom/server";
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
@@ -375,6 +378,22 @@ describe("solve details view data", () => {
     expect(segments.map(({ start, end }) => [start, end])).toEqual([[0, 4], [4, 6], [6, 7], [7, 8], [8, 9]]);
   });
 
+  it("recognises saved alternates in both library recents and Details without rewarding unrelated moves", async () => {
+    const app = new App();
+    const entry = { piece_type: "corner", case_code: "AB", alg: "F U", alternate_algs: ["R U2"] };
+    app.state.solveDetailsLibraryByCase = { "corner:AB": entry };
+    const rows = ["F U", "R U U", "L U", ""].map((alg) => ({ phase: "corner", parse_text: "AB", alg }));
+    expect(rows.map(app.getSolveDetailsCommStatus)).toEqual(["match", "alternate", "mismatch", "mismatch"]);
+    const lookup = jest.spyOn(require("./utils/localDatabase"), "getAlgLibraryEntriesForCases").mockResolvedValue([entry]);
+    try {
+      const recent = await app.buildRecentAlgLibraryMatches([{ id: "s", comm_stats: rows }]);
+      expect(recent.map((r) => r.status)).toEqual(["match", "match", "review", "review"]);
+      expect(recent.map((r) => r.alternate)).toEqual([false, true, false, false]);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
   it("uses the current library in Details and Replay, retimes split comms and keeps a DNF tail", () => {
     const app = new App();
     const dk = "l' U L U' M U L' U' M' l";
@@ -401,6 +420,8 @@ describe("solve details view data", () => {
     expect(rows[1].execDuration).toBeCloseTo(1.3);
     expect(buildSolveReplay(solve, { rows }).moves.join(" ")).toBe(dk + " " + os + " D");
 
+    app.state.solveDetailsLibraryByCase["edge:OS"] = { piece_type: "edge", alg: "F R F'", alternate_algs: [os] };
+    expect(app.getSolveDetailsViewData(solve, [solve]).edgeRows[1].libraryStatus).toBe("alternate");
     app.state.solveDetailsLibraryByCase["edge:OS"] = { piece_type: "edge", alg: "F R F'" };
     const edited = app.getSolveDetailsViewData(solve, [solve]).edgeRows[1];
     expect(edited.displayAlg).toBe("U' M U R' E' R U' R' E L F x");
@@ -1631,6 +1652,7 @@ describe("solve details view data", () => {
     };
     app.pauseDrillSession();
     const saved = JSON.parse(localStorage.getItem("algReviewProgress"));
+    expect(saved.queue).toEqual([{ id: "edge-ab", case_code: "AB", piece_type: "edge" }]);
     expect(saved.targetSelection).toEqual(edgeTargets);
     expect(saved.attemptRecords).toBeUndefined();
     saved.attemptRecords = [{ id: "old" }];
@@ -2035,6 +2057,7 @@ describe("practice history, backups and statistics", () => {
     app.initialStatsFromLocalstorage = jest.fn();
     app.refreshAlgLibrarySummary = jest.fn(() => Promise.resolve());
     app.syncSessionsWithCloud = jest.fn(() => Promise.resolve());
+    app.probeRemoteParserAvailability = jest.fn();
     return app;
   };
 
@@ -2044,6 +2067,38 @@ describe("practice history, backups and statistics", () => {
     jest.clearAllMocks();
     persistPracticeSolvesToDatabase.mockReset().mockResolvedValue(undefined);
     getBackupAlgLibraryEntries.mockResolvedValue([{ id: "alg-1", case_code: "AB" }]);
+  });
+
+  it("keeps the draft in both comm editors when the database rejects an edit", async () => {
+    const app = createApp();
+    const entry = { id: "ab", case_code: "AB", piece_type: "edge", alg: "R" };
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      updateAlgLibraryEntry.mockRejectedValueOnce(new Error("Interrupted")).mockRejectedValueOnce(new Error("Busy"));
+      app.state.algReviewEditorEntry = entry;
+      app.state.algReviewEditorDraft = { alg: "U" };
+      await app.saveAlgReviewEditor();
+      expect(app.state.algReviewEditorDraft.alg).toBe("U");
+      expect(app.state.algReviewSaveFailed).toBe(true);
+      app.getSolveDetailsCommLookup = () => ({ pieceType: "edge", caseCode: "AB" });
+      app.state.selectedSolveCommCard = {};
+      app.state.solveDetailsLibraryByCase = { [app.buildSolveDetailsCaseKey("edge", "AB")]: entry };
+      app.openSolveDetailsCommEditor(entry);
+      app.updateSolveCommEditorDraftField("alg", "L");
+      await app.saveSolveDetailsCommEditor();
+      expect(app.solveCommEditorDraftBuffer.alg).toBe("L");
+      expect(app.state.solveCommSaveFailed).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("uses the same measurement rules for the timer and sessions as Stats", () => {
+    const app = createApp();
+    const broken = { time_solve: "1:23.00" };
+    expect(app.getTimerDisplayMs(broken)).toBe(0);
+    expect(app.getSessionSummary({ solves: [broken, { time_solve: 0 }, { time_solve: "44.25" }] }).bestSingle).toBe(44.25);
+    expect(app.getTimerDisplayMs({ time_solve: "26.34", DNF: true })).toBe(26340);
   });
 
   it("applies session creation, switching and early solves to all 251 records behind a compact cache", async () => {
@@ -2249,6 +2304,168 @@ describe("practice history, backups and statistics", () => {
     expect(app.ensureSessionStorage().activeSession.solves).toEqual([...session.solves, fresh]);
     expect(localStorage.getItem("sessionChangesPending")).toBeNull();
     expect(app.state.sessionStorageNotice).toBeNull();
+  });
+
+  it("recovers in place after all initial retries, even if a solve only fit in memory", async () => {
+    const app = createApp();
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const timeout = window.setTimeout;
+    const fast = jest.spyOn(window, "setTimeout").mockImplementation((f, ms) =>
+      timeout(f, [500, 2000, 5000].includes(ms) ? 5 : ms));
+    const session = { id: "s", solves: makeSolves(251, false) };
+    const preview = app.buildCompactSessionStorage([session]);
+    localStorage.setItem("sessions", JSON.stringify(preview));
+    const fresh = { id: "ram", date: 300 };
+    const storage = jest.spyOn(app, "writeRecovery").mockReturnValue(false);
+    let done;
+    const saved = new Promise((resolve) => { done = resolve; });
+    try {
+      app.storageActive = true;
+      const failed = Object.assign(new Error("private query details"), { jbldStage: "open" });
+      bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(failed).mockRejectedValueOnce(failed)
+        .mockRejectedValueOnce(failed).mockResolvedValueOnce({ sessions: [session], activeSessionId: "s" });
+      bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+      persistSessionChangesToDatabase.mockImplementationOnce(async () => done());
+      await expect(app.startLocalPersistence()).rejects.toThrow("private query details");
+      expect(app.state.sessionStorageNotice).toMatch(/open this device/);
+      expect(app.state.sessionStorageNotice).not.toMatch(/private/);
+      app.updateActiveSessionSolves((rows) => [...rows, fresh]);
+      expect(app.state.sessionStorageNotice).toMatch(/Keep JBLD open/);
+      expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+      await saved;
+      await app.localPersistenceReady;
+      expect(bootstrapLegacyStorageIntoDatabase).toHaveBeenCalledTimes(4);
+      expect(app.ensureSessionStorage().activeSession.solves).toEqual([...session.solves, fresh]);
+      expect(app.state.sessionStorageNotice).toBeNull();
+      expect(app.historyOpenFailed).toBeNull();
+    } finally {
+      app.componentWillUnmount();
+      storage.mockRestore();
+      fast.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps a result when a timer starts before the device supplies its real session ID", async () => {
+    const app = createApp();
+    const session = { id: "loaded", solves: makeSolves(1, false) };
+    bootstrapLegacyStorageIntoDatabase.mockResolvedValueOnce({ sessions: [session], activeSessionId: session.id });
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+    const loading = app.startLocalPersistence();
+    expect(app.handle_onStart_timer(100)).toBe(true);
+    const provisional = app.attempt.sessionId;
+    expect(provisional).not.toBe(session.id);
+    await loading;
+    app.markAlgLibraryCommsSeen = jest.fn();
+    app.saveNewAttempt({ LOCAL_SESSION_ID: provisional }, { id: app.attempt.id, date: 4000 });
+    await app.localDatabaseWritePromise;
+    expect(app.ensureSessionStorage().activeSession.solves.map((s) => s.id)).toEqual(["solve-0", app.attempt.id]);
+    expect(persistSessionChangesToDatabase.mock.calls[0][0][0].solves[0].sessionId).toBe(session.id);
+  });
+
+  it("retries a failed algorithm migration without reopening or replacing hydrated history", async () => {
+    const app = createApp();
+    const session = { id: "s", solves: makeSolves(3, false) };
+    bootstrapLegacyStorageIntoDatabase.mockResolvedValueOnce({ sessions: [session], activeSessionId: "s" });
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce(makeSolves(2));
+    bootstrapFallbackAlgLibrary.mockRejectedValueOnce(new Error("Interrupted"));
+    app.localPersistenceReady = app.bootstrapLocalPersistence();
+    app.localDatabaseWritePromise = app.localPersistenceReady.catch(() => null);
+    await expect(app.localPersistenceReady).rejects.toThrow("Interrupted");
+    expect(app.state.libraryStorageNotice).toMatch(/algorithm library/i);
+    app.updateActiveSessionSolves((rows) => [...rows, { id: "extra", date: 10 }]);
+    await app.startLocalPersistence();
+    expect(bootstrapLegacyStorageIntoDatabase).toHaveBeenCalledTimes(1);
+    expect(bootstrapPracticeStorageIntoDatabase).toHaveBeenCalledTimes(1);
+    expect(bootstrapFallbackAlgLibrary).toHaveBeenCalledTimes(2);
+    expect(app.ensureSessionStorage().activeSession.solves).toHaveLength(4);
+    expect(app.state.libraryStorageNotice).toBeNull();
+  });
+
+  it("reopens only the failed practice store and merges attempts made during the outage once", async () => {
+    const app = createApp();
+    const history = makeSolves(450);
+    const fresh = { ...history[0], id: "early" };
+    const session = { id: "s", solves: [] };
+    bootstrapLegacyStorageIntoDatabase.mockResolvedValueOnce({ sessions: [session], activeSessionId: "s" });
+    bootstrapPracticeStorageIntoDatabase.mockRejectedValueOnce(new Error("Interrupted")).mockResolvedValueOnce(history);
+    app.localPersistenceReady = app.bootstrapLocalPersistence();
+    app.localDatabaseWritePromise = app.localPersistenceReady.catch(() => null);
+    await expect(app.localPersistenceReady).rejects.toThrow("Interrupted");
+    await app.persistPracticeSolves([fresh]);
+    await app.startLocalPersistence();
+    expect(bootstrapLegacyStorageIntoDatabase).toHaveBeenCalledTimes(1);
+    expect(persistPracticeSolvesToDatabase).toHaveBeenCalledTimes(1);
+    expect(app.state.practiceSolves).toEqual([...history, fresh]);
+    expect(localStorage.getItem("practiceSolvesPending")).toBeNull();
+    expect(app.state.practiceStorageNotice).toBeNull();
+  });
+
+  it("requires confirmation to recover a missing database and replays queued edits over the restored history", async () => {
+    const app = createApp();
+    const session = { id: "s", solves: makeSolves(5, false) };
+    const backup = { sessions: [session], activeSessionId: "s" };
+    const file = { text: async () => JSON.stringify(backup) };
+    const fresh = { id: "early", date: 10 };
+    localStorage.setItem("sessions", JSON.stringify(app.buildCompactSessionStorage([session])));
+    bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(Object.assign(new Error("Missing"), {
+      code: "INCOMPLETE_SESSION_PREVIEW", jbldStage: "session-import",
+    })).mockResolvedValueOnce(backup);
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+    app.localPersistenceReady = app.bootstrapLocalPersistence();
+    app.localDatabaseWritePromise = app.localPersistenceReady.catch(() => null);
+    await expect(app.localPersistenceReady).rejects.toThrow("Missing");
+    app.updateActiveSessionSolves((rows) => [...rows, fresh]);
+    const confirm = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      expect(await app.restoreBackupFile(file)).toMatch(/cancelled/);
+      expect(restoreBackupToDatabase).not.toHaveBeenCalled();
+      expect(localStorage.getItem("sessionChangesPending")).not.toBeNull();
+      expect(await app.restoreBackupFile(file)).toMatch(/restored/);
+      expect(restoreBackupToDatabase).toHaveBeenCalledWith(expect.objectContaining({ onlyIfNoSessions: true }), expect.any(Function));
+      expect(app.ensureSessionStorage().activeSession.solves).toEqual([...session.solves, fresh]);
+      expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+      expect(app.historyOpenFailed).toBeNull();
+      expect(app.state.sessionStorageNotice).toBeNull();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("confirms keeping a complete pending practice snapshot over backup practice during emergency restore", async () => {
+    const pending = { complete: true, solves: makeSolves(2) };
+    localStorage.setItem("practiceSolvesPending", JSON.stringify(pending));
+    const app = createApp();
+    const session = { id: "s", solves: makeSolves(1, false) };
+    const history = { sessions: [session], activeSessionId: session.id };
+    const practiceSolves = [{ ...pending.solves[0], id: "backup-only" }];
+    const file = { text: async () => JSON.stringify({ ...history, practiceSolves }) };
+    localStorage.setItem("sessions", JSON.stringify(app.buildCompactSessionStorage([session])));
+    bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(Object.assign(new Error("Missing"), {
+      code: "INCOMPLETE_SESSION_PREVIEW", jbldStage: "session-import",
+    })).mockResolvedValueOnce(history);
+    bootstrapPracticeStorageIntoDatabase.mockImplementationOnce(async (preview, recovery) => {
+      expect(recovery).toEqual(pending);
+      expect(JSON.parse(localStorage.getItem("practiceSolvesPending"))).toEqual(pending);
+      return recovery.solves;
+    });
+    app.localPersistenceReady = app.bootstrapLocalPersistence();
+    app.localDatabaseWritePromise = app.localPersistenceReady.catch(() => null);
+    await expect(app.localPersistenceReady).rejects.toThrow("Missing");
+    const confirm = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      expect(await app.restoreBackupFile(file)).toMatch(/cancelled/);
+      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/keep the pending practice history.*2 attempts.*backup/i));
+      expect(restoreBackupToDatabase).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem("practiceSolvesPending"))).toEqual(pending);
+      expect(await app.restoreBackupFile(file)).toMatch(/restored/);
+      expect(restoreBackupToDatabase).toHaveBeenCalledWith(
+        expect.objectContaining({ onlyIfNoSessions: true, practiceSolves: undefined }), expect.any(Function));
+      expect(app.state.practiceSolves).toEqual(pending.solves);
+      expect(localStorage.getItem("practiceSolvesPending")).toBeNull();
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it("keeps changes queued when loading fails and never writes partial history to the database", async () => {
@@ -2827,6 +3044,20 @@ describe("history result controls", () => {
     expect(localStorage.getItem("pendingParse:old")).toBeNull();
   });
 
+  it("does not reopen a paused drill after leaving the view while the library loads", async () => {
+    const { app } = setup();
+    const row = { id: "ab", piece_type: "edge", case_code: "AB", alg: "R U" };
+    app.state.algReviewProgress = { queue: [row], currentIndex: 0 };
+    app.state.activeView = "drill";
+    app.hydrateAlgReviewProgressEntries = jest.fn().mockResolvedValue({ queue: [row] });
+    const resumed = app.resumeAlgReviewProgress();
+    app.state.activeView = "solve";
+    await resumed;
+    expect(app.state.drillSessionActive).toBe(false);
+    expect(app.state.drillLoading).toBe(false);
+    expect(app.state.algReviewProgress.queue).toEqual([row]);
+  });
+
   it("keeps the paused queue intact until restored case references resolve", async () => {
     const { app } = setup();
     app.state.algReviewProgress = { queue: [{ piece_type: "edge", case_code: "AB" }], currentIndex: 0 };
@@ -3259,6 +3490,17 @@ describe("menu app updates", () => {
     expect(app.state.appUpdateMessage).toMatch(/algorithm database unavailable/i);
     expect(app.downloadBlobFile).not.toHaveBeenCalled();
     expect(activate).not.toHaveBeenCalled();
+  });
+
+  it("does not reload over a solve started during activation or the last Bluetooth event", async () => {
+    getAppUpdate.mockResolvedValue(async () => { app.attempt = { startedAt: 50 }; });
+    await app.refreshAppWithoutClearingData();
+    expect(app.reloadUpdatedApp).not.toHaveBeenCalled();
+    expect(app.state.appUpdateMessage).toMatch(/finish the current solve/i);
+    app.attempt.stoppedAt = 500;
+    await app.refreshAppWithoutClearingData();
+    expect(getAppUpdate).toHaveBeenCalledTimes(1);
+    await expect(app.restoreBackupFile({})).rejects.toThrow(/finish the current solve/i);
   });
 
   it("stays in the menu when installation fails", async () => {

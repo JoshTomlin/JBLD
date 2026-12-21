@@ -28,6 +28,14 @@ body {
 }
 
 /* Fit the interactive frame to the visible viewport, including browser chrome. */
+.history_startup {
+  padding: 20vh 24px;
+  max-width: 30rem;
+  margin: auto;
+  text-align: center;
+  color: var(--text-soft);
+}
+
 .app_shell {
   height: 100vh;
   height: 100dvh;

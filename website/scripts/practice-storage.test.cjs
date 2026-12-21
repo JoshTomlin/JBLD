@@ -33,6 +33,99 @@ function loadStorageModule(db, entry = "utils/localDatabase") {
   return load(path.resolve(__dirname, `../src/${entry}.js`));
 }
 
+test("diagnoses a blocked open or upgrade and only recovers a missing history into an empty database", async () => {
+  const cause = Object.freeze(new Error("Storage offline"));
+  const blocked = loadStorageModule({ get waitReady() { return Promise.reject(cause); } });
+  await assert.rejects(blocked.loadDatasetFromDatabase(), { jbldStage: "open", cause });
+  const db = new PGlite();
+  const storage = loadStorageModule(db);
+  const summary = { sessions: [{ id: "preview", incomplete: true, solves: [], solveCount: 23 }] };
+  const recovered = {
+    sessions: [{ id: "ok", solves: [{ id: "attempt", date: 1 }] }], activeSessionId: "ok", onlyIfNoSessions: true,
+  };
+  try {
+    await db.exec(`
+      CREATE TABLE app_meta (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TIMESTAMPTZ DEFAULT now());
+      CREATE FUNCTION block_version() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'Test version marker rejected'; END
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER protect_version BEFORE INSERT OR UPDATE ON app_meta
+        FOR EACH ROW WHEN (NEW.key = 'schema_version') EXECUTE FUNCTION block_version();
+    `);
+    await assert.rejects(storage.loadDatasetFromDatabase(), { jbldStage: "migration", code: "P0001" });
+    await db.exec("DROP TRIGGER protect_version ON app_meta");
+    await assert.rejects(storage.bootstrapLegacyStorageIntoDatabase(summary), {
+      code: "INCOMPLETE_SESSION_PREVIEW", jbldStage: "session-import",
+    });
+    assert.equal((await storage.getLocalDatabaseSummary()).sessions, 0);
+    await storage.restoreBackupToDatabase(recovered);
+    await assert.rejects(storage.restoreBackupToDatabase({
+      ...recovered, sessions: [{ id: "stale", solves: [] }],
+    }), /Session history is available again/);
+    // A current schema can reopen without issuing DDL or rewriting a version marker.
+    await db.exec(`
+      CREATE TRIGGER protect_version BEFORE INSERT OR UPDATE ON app_meta
+        FOR EACH ROW WHEN (NEW.key = 'schema_version') EXECUTE FUNCTION block_version();
+    `);
+    const reopened = loadStorageModule(db);
+    const history = await reopened.bootstrapLegacyStorageIntoDatabase(summary);
+    assert.equal(history.activeSessionId, "ok");
+    assert.equal(history.sessions[0].solves[0].id, "attempt");
+  } finally {
+    await db.close();
+  }
+});
+
+test("bounds recording reads, keeps raw comms on migration and rolls back late restore failures", async () => {
+  const db = new PGlite();
+  let storage = loadStorageModule(db);
+  const events = Array.from({ length: 128 }, (_, i) => ({ serial: i, move: "R", time: 120 * i }));
+  const solves = Array.from({ length: 71 }, (_, i) => ({
+    id: "attempt-" + i, date: 500 - i, recordingContext: { events }, dnf_reason: "",
+  }));
+  const practiceSolves = solves.map((solve) => ({ ...solve, practice_type: "edges" }));
+  const backup = { activeSessionId: "s", sessions: [{ id: "s", solves }], practiceSolves };
+  try {
+    await storage.restoreBackupToDatabase(backup);
+    const badOffsets = [{ phase: "edge", comm_index: 0.2, move_start_index: -1, move_end_index: 2 ** 32,
+      alg_length: 1.7, alg: "R U" }];
+    await db.query("UPDATE solves SET comm_stats_json = $1 WHERE id = 'attempt-0'", [JSON.stringify(badOffsets)]);
+    await db.exec("DELETE FROM app_meta WHERE key = 'comm_projection_v2'");
+    const sizes = [];
+    const wrap = (executor) => {
+      const query = executor.query.bind(executor);
+      executor.query = async (...args) => {
+        const result = await query(...args);
+        if (result.rows[0]?.result_json || result.rows[0]?.record_json) sizes.push(result.rows.length);
+        return result;
+      };
+    };
+    const transaction = db.transaction.bind(db);
+    db.transaction = (callback) => transaction((tx) => {
+      wrap(tx);
+      return callback(tx);
+    });
+    wrap(db);
+    storage = loadStorageModule(db);
+    const history = await storage.bootstrapLegacyStorageIntoDatabase(backup);
+    const rows = history.sessions[0].solves;
+    assert.deepEqual(rows.map((row) => row.id), solves.map((row) => row.id).reverse());
+    assert.deepEqual(rows[70].comm_stats, badOffsets);
+    assert.deepEqual(rows[31].recordingContext.events, events);
+    assert.deepEqual((await db.query("SELECT comm_index, move_start_index, move_end_index, alg_length FROM solve_comms")).rows,
+      [{ comm_index: 1, move_start_index: null, move_end_index: null, alg_length: 2 }]);
+    assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), practiceSolves);
+    assert(sizes.length >= 9 && Math.max(...sizes) <= 32);
+    // The duplicate conflicts with a row inserted several pages earlier.
+    const duplicate = { id: "failed", solves: [...solves, solves[0]] };
+    await assert.rejects(storage.restoreBackupToDatabase({ ...backup, sessions: [duplicate] }), /duplicate key/);
+    assert.deepEqual(await storage.loadDatasetFromDatabase(), history);
+    assert.deepEqual(await storage.loadPracticeSolvesFromDatabase(), practiceSolves);
+  } finally {
+    await db.close();
+  }
+});
+
 test("practice storage survives migration, reload, recovery and reset", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "jbld-practice-test-"));
   let db = new PGlite(dataDir);
@@ -226,6 +319,70 @@ test("migrates fallback algorithm edits without overwriting later database edits
     await storage.updateAlgLibraryEntry(entry.id, { ...entry, memoWord: "Edited again" });
     await storage.bootstrapFallbackAlgLibrary();
     assert.equal((await storage.getAlgLibraryEntries({ pieceType: "edge" })).entries[0].memo_word, "Edited again");
+  } finally {
+    globalThis.window = previousWindow;
+    await db.close();
+  }
+});
+
+test("rejects failed algorithm edits and preserves personal entries against stale legacy copies", async () => {
+  const db = new PGlite();
+  await db.waitReady;
+  const previousWindow = globalThis.window;
+  const cache = new Map();
+  globalThis.window = { localStorage: { getItem: (key) => cache.get(key) || null, setItem: (key, value) => cache.set(key, value) } };
+  try {
+    const storage = loadStorageModule(db);
+    const personal = {
+      id: "edge-ab", piece_type: "edge", case_code: "AB", sheet_name: "bundled-edges.csv",
+      alg: "R U", description: "My notation", memo_word: "Abe", alternate_algs: ["U2 R"],
+    };
+    const workbook = { ...personal, id: "book", case_code: "CD", sheet_name: "Personal", memo_word: "Disc" };
+    const fallback = JSON.stringify([
+      { ...personal, memo_word: "Old", updated_at: "2020-01-01T00:00:00Z" },
+      { ...workbook, memo_word: "Stale" },
+    ]);
+    await storage.importAlgLibraryEntries([personal, workbook], { strict: true });
+    await storage.updateAlgLibraryMemo(personal.id, "Edited");
+    cache.set("jbld-local-alg-library", fallback);
+    await storage.bootstrapFallbackAlgLibrary();
+    const current = new Map((await storage.getBackupAlgLibraryEntries()).map((row) => [row.id, row]));
+    assert.equal(current.get(personal.id).memo_word, "Edited");
+    assert.equal(current.get(workbook.id).memo_word, "Disc");
+    await db.exec(`
+      CREATE FUNCTION deny_updates() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'Rejected write'; END
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER keep_entry BEFORE UPDATE ON alg_library_entries
+        FOR EACH ROW EXECUTE FUNCTION deny_updates();
+    `);
+    await assert.rejects(storage.updateAlgLibraryEntry(personal.id, { alg: "F2" }), /Rejected write/);
+    await assert.rejects(storage.updateAlgLibraryMemo(workbook.id, "Wrong"), /Rejected write/);
+    const refs = [{ pieceType: "edge", caseCode: "AB" }];
+    await assert.rejects(storage.markAlgLibraryEntriesSeen(refs), /Rejected write/);
+    await db.exec("DROP TRIGGER keep_entry ON alg_library_entries");
+    const changed = await storage.updateAlgLibraryEntry(personal.id, { description: "", alg: "U' R2" });
+    assert.equal(changed.description, "");
+    assert.equal(changed.memo_word, "Edited");
+    assert.deepEqual(changed.alternate_algs, ["U2 R"]);
+    const recent = "2026-10-01T09:10:11Z";
+    await storage.markAlgLibraryEntriesSeen(refs, recent);
+    await storage.markAlgLibraryEntriesSeen(refs, "2026-08-01T00:00:00Z");
+    const row = (await db.query("SELECT * FROM alg_library_entries WHERE id = $1", [personal.id])).rows[0];
+    assert.equal(row.comm_notation, "");
+    assert.equal(row.expanded_alg, "U' R2");
+    assert.equal(row.last_seen_at.getTime(), Date.parse(recent));
+    // Prior releases left the legacy alias untouched after clearing the
+    // description. A completed v9 database must retain the user's choice.
+    await db.query("UPDATE alg_library_entries SET comm_notation = 'stale' WHERE id = $1", [personal.id]);
+    await db.exec("UPDATE app_meta SET value_json = '9' WHERE key = 'schema_version'");
+    const upgraded = loadStorageModule(db);
+    const after = (await upgraded.getBackupAlgLibraryEntries()).find((entry) => entry.id === personal.id);
+    assert.equal(after.description, "");
+    assert.equal(await upgraded.getLocalAppMetaValue("schema_version"), 10);
+    await db.query("DELETE FROM alg_library_entries WHERE id = $1", [workbook.id]);
+    await assert.rejects(storage.updateAlgLibraryMemo(workbook.id, "Wrong"), /could not be found/);
+    assert.equal(cache.get("jbld-local-alg-library"), fallback);
   } finally {
     globalThis.window = previousWindow;
     await db.close();

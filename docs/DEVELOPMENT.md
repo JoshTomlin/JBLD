@@ -9,7 +9,7 @@ The React PWA in `website/` is the current development target. It contains the U
 
 Python, Docker, PostgreSQL, and Supabase are not required for current application development.
 
-`website/package.json` still carries its original Node 14.17.5 `engines` value. The current verified path is the Node 22 Pages build with the OpenSSL compatibility flag described below.
+`website/.nvmrc` selects Node 22 to match the Pages workflow. For a production build use the OpenSSL compatibility flag described below.
 
 ## Frontend setup
 
@@ -56,6 +56,17 @@ npm run test:storage
 ```
 
 These checks cover startup with a compact session cache, incremental writes, migration, reopening, failed-write rollback, recovery under storage pressure, automatic retries, preserving customised algorithms, and resets. The frontend suite checks all 1,003 bundled algorithms with the cube engine, including the full UF ↔ UR parity finish.
+
+After the production build, run the same two-window check as Pages from `website/`. Playwright is installed outside the application. The test serves the built assets to an isolated Chromium profile, saves two timed results through the UI and reopens the database. Set `JBLD_BUILD` or `CHROMIUM_PATH` to override the build folder or browser executable.
+
+```bash
+tools=$(mktemp -d)
+npm install --prefix "$tools" --no-save --ignore-scripts playwright@1.64.1
+"$tools/node_modules/.bin/playwright" install --only-shell chromium
+NODE_PATH="$tools/node_modules" node --test scripts/browser-history.test.cjs
+```
+
+The optional server's timing tests use the Python standard library. Run them from `website/` with `python3 -B -m unittest discover -s ../server -p 'test*.py'`. No running database or Bluetooth connection is needed.
 
 Run one suite while working on parser behaviour:
 
