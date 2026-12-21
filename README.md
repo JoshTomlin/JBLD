@@ -37,6 +37,7 @@ JBLD turns the recorded moves into a structured reconstruction so those question
 ## Reviewing a session
 
 - Use **Sessions** to rename, tag or archive sessions. **History** can move a solve to another session and undo the move.
+- **Sessions** shows each Sydney day's success count and best time for the active session. Tap a day to review its splits and solves in **History**. Tap **All days** to return. When there is an idle gap of at least 30 minutes, **By day** also offers 30-minute, 1-hour and 2-hour splits. These groupings leave named sessions, rankings and rolling averages intact. Practise history uses the same grouping with its own attempts.
 - A timer stop with no recorded solve turns asks for **OK**, **+2** or **DNF**. Unmeasured splits stay blank.
 - In **Solve details**, **Why this DNF?** shows the remaining pieces and possible repairs. Replay the original and the suggested change before saving a reason. An edit that solves the cube cannot establish what you remembered.
 - **Practise next** on Stats and Solve details links recurring issues to focused drills. The recent attempts view includes DNFs alongside successful times.

@@ -13,6 +13,7 @@ import RecordingSummary from "./component/RecordingSummary";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import SessionDirectory, { MoveSolveDialog } from "./component/SessionDirectory";
+import { ActivityHistory, ActivitySummary } from "./component/SessionActivity";
 import CommLookup from "./component/CommLookup";
 import CubeAction from "./component/CubeAction";
 import SolveReplayAction from "./component/SolveReplay";
@@ -98,7 +99,7 @@ import { historyFailure, loadHistory } from "./utils/historyStartup";
 import { applyPracticeRecovery, getPracticeRecovery } from "./utils/practiceRecovery";
 import { mergeRemoteSessions, mergeRemoteSolve, withServerRecording } from "./utils/remoteSessions";
 import { APP_LAST_COMMIT_DATE_ISO } from "./buildMeta";
-import { formatSydneyDateKey, formatSydneyDateTime } from "./utils/sydneyTime";
+import { formatSydneyClock, formatSydneyDateKey, formatSydneyDateTime } from "./utils/sydneyTime";
 
 import LZString from "lz-string";
 import "react-base-table/styles.css";
@@ -183,6 +184,8 @@ class App extends React.Component {
       sessions: [],
       activeSessionId: null,
       historySessionMenuOpen: false,
+      historyPeriod: null,
+      activityGap: 0,
       sessionMove: null,
       undoSessionMove: null,
       averages: {
@@ -1166,6 +1169,18 @@ class App extends React.Component {
       return await loadHistory(load, () => this.storageActive);
     } catch (error) {
       this.historyOpenFailed = historyFailure(error, kind);
+      if (this.historyOpenFailed.missing && this.historySource && this.pendingSessionWrites.length) {
+        // The summary can contain zero rows while the journal has complete
+        // recordings. Show those in memory only. Keep the original summary
+        // for restore checks and the journal for replay after a real load.
+        try {
+          const preview = applySessionChanges(this.historySource.legacyDataset, this.pendingSessionWrites);
+          if (preview.sessions.length) this.sessionStorageCache = preview;
+        } catch {
+          // Keep recovery available even if a legacy journal is unreadable.
+          this.historyOpenFailed.message = "Queued solves could not be displayed. Save a recovery file in Backup.";
+        }
+      }
       if (this.pendingSessionWrites.length && !this.sessionStorageHydrated) this.stageHistoryChange("session");
       else this.showHistoryOpenFailure(kind, true);
       if (this.practiceRecovery && !this.practiceStorageHydrated) this.stageHistoryChange("practice");
@@ -2521,6 +2536,12 @@ class App extends React.Component {
     this.setState({ sessions: nextSessions, activeSessionId }, this.initialStatsFromLocalstorage);
   };
 
+  setActivityGap = (activityGap) => this.setState({ activityGap, historyPeriod: null });
+
+  openHistoryPeriod = (historyPeriod) => this.setState({
+    activeView: "history", historyPeriod, historySessionMenuOpen: false,
+  });
+
   activateSession = (sessionId) => {
     const { sessions } = this.ensureSessionStorage();
     const activeSession = this.getActiveSessionFromList(sessions, sessionId);
@@ -2533,6 +2554,7 @@ class App extends React.Component {
     this.setState(
       {
         sessions,
+        historyPeriod: null,
         activeSessionId: activeSession.id,
       },
       this.initialStatsFromLocalstorage
@@ -4541,7 +4563,7 @@ class App extends React.Component {
         <button type="button" className="history_details_button" onClick={() => this.openSolveDetails(solve)}
           aria-haspopup="dialog" aria-label={`Open solve details ${label}, Memo ${memo}, Exec ${exec}, ${date}`}>
           <span className="history_split_times">{memo}<span className="history_split_bar"> | </span>{exec}</span>
-          <time>{date}</time>
+          <time title={date}>{formatSydneyClock(solve.date)}</time>
         </button>
         {canMove && solve.id && (
           <button type="button" className="history_move" aria-label={`Move solve ${label} to another session`}
@@ -7816,7 +7838,9 @@ class App extends React.Component {
       ? memoAuditFilteredRows.filter((row) => row.isMismatch)
       : memoAuditFilteredRows;
     const sessionCount = recentSolves.length;
-    const solveCountLabel = `${sessionCount} ${sessionCount === 1 ? "solve" : "solves"}`;
+    const incompleteHistory = this.historyOpenFailed?.missing;
+    const solveCountLabel = incompleteHistory ? `${sessionCount} available`
+      : `${sessionCount} ${sessionCount === 1 ? "solve" : "solves"}`;
     const troubleSolves = (this.state.activeView === "study" ? recentSolves : [])
       .filter(({ time_solve }) => readMeasurement(time_solve) > 0)
       .sort((a, b) => Number(b.time_solve) - Number(a.time_solve))
@@ -8952,70 +8976,62 @@ class App extends React.Component {
       const openSessions = sessions.filter((session) => !session.archived);
       const undo = this.state.undoSessionMove;
       mainView = (
-        <section className="history_screen view_panel">
-          <div>
-            <div className="history_header">
-              <div className="history_session_picker">
-                <button
-                  type="button"
-                  className="history_session_button"
-                  onClick={() =>
-                    this.setState((state) => ({
-                      historySessionMenuOpen: !state.historySessionMenuOpen,
-                    }))
-                  }
-                  aria-expanded={this.state.historySessionMenuOpen}
-                >
-                  <span>{activeSession ? activeSession.name : "No active session"}</span>
-                  <span className="history_session_chevron" aria-hidden="true"></span>
-                </button>
-                {this.state.historySessionMenuOpen && (
-                  <div className="history_session_menu">
-                    {openSessions.map((session) => {
-                      const summary = this.getSessionSummary(session);
-                      const isActive = activeSession && session.id === activeSession.id;
+        <ActivityHistory key={activeSession?.id} solves={this.state.solves_stats}
+          initialPeriod={this.state.historyPeriod} gap={this.state.activityGap} onGap={this.setActivityGap}
+          renderSolve={solve => this.renderHistorySolve(solve, this.state.solves_stats, openSessions.length > 1)}
+          format={this.formatSummaryValue} totalLabel={solveCountLabel}
+          empty={incompleteHistory ? "Session history is incomplete." : "No solves in this session yet."}
+          title={
+            <div className="history_session_picker">
+              <button
+                type="button"
+                className="history_session_button"
+                onClick={() =>
+                  this.setState((state) => ({
+                    historySessionMenuOpen: !state.historySessionMenuOpen,
+                  }))
+                }
+                aria-expanded={this.state.historySessionMenuOpen}
+              >
+                <span>{activeSession ? activeSession.name : "No active session"}</span>
+                <span className="history_session_chevron" aria-hidden="true"></span>
+              </button>
+              {this.state.historySessionMenuOpen && (
+                <div className="history_session_menu">
+                  {openSessions.map((session) => {
+                    const summary = this.getSessionSummary(session);
+                    const isActive = activeSession && session.id === activeSession.id;
 
-                      return (
-                        <button
-                          key={session.id}
-                          type="button"
-                          className={`history_session_option ${isActive ? "history_session_option_active" : ""}`}
-                          onClick={() =>
-                            this.setState({ historySessionMenuOpen: false }, () =>
-                              this.activateSession(session.id)
-                            )
-                          }
-                        >
-                          <span>{session.name}</span>
-                          <small>{summary.count} {summary.count === 1 ? "solve" : "solves"}</small>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-              <div className="history_solve_count">{solveCountLabel}</div>
+                    return (
+                      <button
+                        key={session.id}
+                        type="button"
+                        className={`history_session_option ${isActive ? "history_session_option_active" : ""}`}
+                        onClick={() =>
+                          this.setState({ historySessionMenuOpen: false }, () =>
+                            this.activateSession(session.id)
+                          )
+                        }
+                      >
+                        <span>{session.name}</span>
+                        <small>{summary.count} {summary.count === 1 ? "solve" : "solves"}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            {undo && (
-              <div className="session_move_notice" role="status">
-                <span>Moved to {undo.name}</span>
-                <button type="button" onClick={() => this.moveSessionSolve(undo.solveId, undo.from, undo.to, true)}>Undo</button>
-                <button type="button" aria-label="Dismiss move notice" onClick={() => this.setState({ undoSessionMove: null })}>×</button>
-              </div>
-            )}
-            {this.state.sessionMove && <MoveSolveDialog candidate={this.state.sessionMove} sessions={openSessions}
-              onMove={this.moveSessionSolve} onClose={() => this.setState({ sessionMove: null })} />}
-          </div>
-          <div className="history_list">
-            {recentSolves.length ? (
-              recentSolves.map((solve) => this.renderHistorySolve(solve, activeSession?.solves || [], openSessions.length > 1))
-            ) : (
-              <div className="empty_state_card">
-                <div className="placeholder_text">No solves in this session yet.</div>
-              </div>
-            )}
-          </div>
-        </section>
+          }>
+          {undo && (
+            <div className="session_move_notice" role="status">
+              <span>Moved to {undo.name}</span>
+              <button type="button" onClick={() => this.moveSessionSolve(undo.solveId, undo.from, undo.to, true)}>Undo</button>
+              <button type="button" aria-label="Dismiss move notice" onClick={() => this.setState({ undoSessionMove: null })}>×</button>
+            </div>
+          )}
+          {this.state.sessionMove && <MoveSolveDialog candidate={this.state.sessionMove} sessions={openSessions}
+            onMove={this.moveSessionSolve} onClose={() => this.setState({ sessionMove: null })} />}
+        </ActivityHistory>
       );
     } else if (this.state.activeView === "stats" || this.state.activeView === "sessions") {
       if (this.state.activeView === "stats") {
@@ -9100,7 +9116,7 @@ class App extends React.Component {
           <section className="sessions_screen view_panel">
             <div className="section_header">
               <div>
-                <span className="secondary_caption">Active session</span>
+                <span className="secondary_caption">{incompleteHistory ? "Active session · Partial history" : "Active session"}</span>
                 <h2 className="secondary_title">{activeSession ? activeSession.name : "3x3 BLD"}</h2>
               </div>
               <button type="button" className="session_create_button" onClick={this.startNewSession}>New session</button>
@@ -9115,9 +9131,12 @@ class App extends React.Component {
               <div><dt>Memo avg</dt><dd>{this.formatSummaryValue(this.state.averages.memo)}</dd></div>
             </dl>
             <div className="session_latest">
-              <span>Latest attempt{latestSolve ? <small>{formatSydneyDateTime(latestSolve.date)}</small> : null}</span>
+              <span>Latest{latestSolve ? <small>{formatSydneyDateTime(latestSolve.date)}</small> : null}</span>
               <strong>{latestSessionTime}</strong>
             </div>
+            <ActivitySummary key={activeSession?.id} solves={this.state.solves_stats}
+              gap={this.state.activityGap} onGap={this.setActivityGap}
+              onOpen={this.openHistoryPeriod} format={this.formatSummaryValue} />
             <SessionDirectory sessions={sessions} activeId={this.state.activeSessionId}
               getSummary={this.getSessionSummary} formatResult={this.formatSolveResultLabel}
               onActivate={this.activateSession} onEdit={this.editSession} />
@@ -9129,23 +9148,11 @@ class App extends React.Component {
 
       if (practiceTab === "history") {
         mainView = (
-          <section className="history_screen view_panel">
-            <div className="history_header">
-              <div>
-                <h2 className="secondary_title">Practise history</h2>
-              </div>
-              <div className="history_solve_count">{practiceCountLabel}</div>
-            </div>
-            <div className="history_list">
-              {recentPracticeSolves.length ? (
-                recentPracticeSolves.map((solve) => this.renderHistorySolve(solve, practiceSolves))
-              ) : (
-                <div className="empty_state_card">
-                  <div className="placeholder_text">No practice solves.</div>
-                </div>
-              )}
-            </div>
-          </section>
+          <ActivityHistory key="practice" solves={practiceSolves}
+            gap={this.state.activityGap} onGap={this.setActivityGap}
+            renderSolve={solve => this.renderHistorySolve(solve, practiceSolves)}
+            title={<h2 className="secondary_title">Practise history</h2>} totalLabel={practiceCountLabel}
+            format={this.formatSummaryValue} empty="No practice solves." />
         );
       } else if (practiceTab === "stats") {
         mainView = (
@@ -9552,7 +9559,7 @@ class App extends React.Component {
                   type="button"
                   className="nav_item"
                   aria-current={this.state.activeView === "history" ? "page" : undefined}
-                  onClick={() => this.setState({ activeView: "history" })}
+                  onClick={() => this.openHistoryPeriod(null)}
                 >
                   <span className="nav_icon nav_icon_history"></span>
                   <span className="nav_label">History</span>

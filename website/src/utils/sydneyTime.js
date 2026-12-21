@@ -1,6 +1,10 @@
 const locale = "en-AU";
 const timeZone = "Australia/Sydney";
 const clock = { timeZone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" };
+const clockFormatter = new Intl.DateTimeFormat(locale, clock);
+const dayFormatter = new Intl.DateTimeFormat(locale, {
+  timeZone, weekday: "short", day: "numeric", month: "short", year: "numeric",
+});
 const shortDateTime = new Intl.DateTimeFormat(locale, { ...clock, day: "numeric", month: "short" });
 const fullDateTime = new Intl.DateTimeFormat(locale, {
   ...clock, day: "numeric", month: "short", year: "numeric",
@@ -12,13 +16,30 @@ const isoFormatter = new Intl.DateTimeFormat(locale, {
 });
 
 function asDate(value) {
-  if (value == null || value === "") return null;
+  if (typeof value !== "string" && typeof value !== "number" && !(value instanceof Date)) return null;
   const date = value instanceof Date ? value : new Date(value);
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
 function parts(formatter, date) {
   return Object.fromEntries(formatter.formatToParts(date).map(({ type, value }) => [type, value]));
+}
+
+export function timestampMillis(value) {
+  return asDate(value)?.getTime() ?? null;
+}
+
+export function formatSydneyClock(value) {
+  const date = asDate(value);
+  return date ? clockFormatter.format(date) : "--";
+}
+
+export function formatSydneyDay(value) {
+  const date = asDate(value);
+  if (!date) return "--";
+  const { weekday, day, month, year } = parts(dayFormatter, date);
+  const currentYear = parts(dateKeyFormatter, new Date()).year;
+  return `${weekday} ${day} ${month}${year === currentYear ? "" : " " + year}`;
 }
 
 export function formatSydneyDateTime(value, { includeYear = false } = {}) {

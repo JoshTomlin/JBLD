@@ -2405,6 +2405,30 @@ describe("practice history, backups and statistics", () => {
     expect(app.state.practiceStorageNotice).toBeNull();
   });
 
+  it("shows saved journal attempts on their day without changing the missing-history recovery source", async () => {
+    const app = createApp();
+    const latest = Date.parse("2026-12-16T06:06:56.659Z");
+    const preview = [{ id: "s", name: "Main", solves: [], incomplete: true, solveCount: 4, latestSolveDate: latest }];
+    const solve = { ...makeSolves(1, false)[0], id: "queued", date: latest + 86400000 };
+    const pending = [{ sessions: [{ id: "s", name: "Main" }], solves: [{ sessionId: "s", solve }],
+      deletedSessionIds: [], deletedSolveIds: [] }];
+    localStorage.sessions = JSON.stringify(preview);
+    localStorage.sessionChangesPending = JSON.stringify(pending);
+    bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(Object.assign(new Error("Missing"), {
+      code: "INCOMPLETE_SESSION_PREVIEW",
+    }));
+    await expect(app.bootstrapLocalPersistence()).rejects.toThrow("Missing");
+    expect(app.ensureSessionStorage().activeSession.solves).toEqual([solve]);
+    expect(app.sessionStorageHydrated).toBe(false);
+    expect(app.historySource.legacyDataset.sessions[0]).toMatchObject(preview[0]);
+    expect(JSON.parse(localStorage.sessions)).toEqual(preview);
+    expect(JSON.parse(localStorage.sessionChangesPending)).toEqual(pending);
+    expect(persistSessionChangesToDatabase).not.toHaveBeenCalled();
+    const short = { sessions: [{ id: "s", solves: makeSolves(3, false) }] };
+    await expect(app.restoreBackupFile({ text: async () => JSON.stringify(short) })).rejects.toThrow(/Only 3 of 4/);
+    expect(restoreBackupToDatabase).not.toHaveBeenCalled();
+  });
+
   it("requires confirmation to recover a missing database and replays queued edits over the restored history", async () => {
     const app = createApp();
     const session = { id: "s", solves: makeSolves(5, false) };
@@ -2590,6 +2614,63 @@ describe("practice history, backups and statistics", () => {
     fireEvent.click(view.getByText("Unarchive"));
     expect(app.state.sessions[0].archived).toBe(false);
     expect(app.state.sessions[0].solves).toBe(sessions[0].solves);
+  });
+
+  it("opens a Sydney day or run from Sessions without moving solves or resetting session ranks", () => {
+    const app = createApp();
+    app.openSolveDetails = jest.fn();
+    const at = Date.parse("2026-12-20T21:00:00Z");
+    const solves = makeSolves(4, false).map((solve, i) => ({
+      ...solve, date: at + [-1440, 0, 200, 202][i] * 60000, DNF: i === 3,
+    }));
+    const sessions = [{ id: "a", name: "Timed", solves }, { id: "b", name: "Speed", solves: [] }];
+    app.setState({ activeView: "sessions", activeSessionId: "a", sessions, solves_stats: solves });
+    const view = render(app.desktop_layout());
+    const overview = within(view.getByRole("region", { name: "Session activity" }));
+    expect(overview.getAllByRole("button")).toHaveLength(2);
+    expect(overview.getByText("2/3")).toBeTruthy();
+    fireEvent.change(overview.getByRole("combobox"), { target: { value: "60" } });
+    view.rerender(app.desktop_layout());
+    expect(overview.getAllByRole("button")).toHaveLength(3);
+    fireEvent.click(overview.getByText("11:20–11:22"));
+    view.rerender(app.desktop_layout());
+    expect(app.state.activeView).toBe("history");
+    expect(view.getByText("2 of 4 solves")).toBeTruthy();
+    expect(view.getAllByRole("article")).toHaveLength(2);
+    expect(view.getByText("1/2")).toBeTruthy();
+    expect(view.getByText("Success · #3")).toBeTruthy();
+    expect(view.getByText("11:22")).toBeTruthy();
+    fireEvent.click(view.getByText("11:20"));
+    expect(app.openSolveDetails).toHaveBeenCalledWith(solves[2]);
+    fireEvent.click(view.getByRole("button", { name: "All days" }));
+    expect(view.getAllByRole("article")).toHaveLength(4);
+    expect(view.getAllByRole("button", { name: /Move solve/ })).toHaveLength(4);
+    expect(app.state.activeSessionId).toBe("a");
+    expect(app.state.sessions).toBe(sessions);
+    expect(app.state.solves_stats).toBe(solves);
+    expect(persistSessionChangesToDatabase).not.toHaveBeenCalled();
+    expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+  });
+
+  it("keeps practice separate and refreshes a focused day when its results change", () => {
+    const app = createApp();
+    const practiceSolves = makeSolves(3).map((s, i) => ({
+      ...s, date: Date.parse("2026-12-20T12:59:00Z") + i * 60000,
+    }));
+    app.setState({ activeView: "practice", practiceTab: "history", practiceSolves, solves_stats: makeSolves(5, false) });
+    const view = render(app.desktop_layout());
+    expect(view.getAllByRole("article")).toHaveLength(3);
+    fireEvent.click(view.getByRole("button", { name: /Mon 21 Dec/ }));
+    expect(view.getAllByRole("article")).toHaveLength(2);
+    expect(view.getByText("2/2")).toBeTruthy();
+    app.setState({ practiceSolves: practiceSolves.map(solve => ({ ...solve, DNF: true })) });
+    view.rerender(app.desktop_layout());
+    expect(view.getByText("0/2")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Move solve/ })).toBeNull();
+    app.setState({ practiceSolves: practiceSolves.slice(0, 1) });
+    view.rerender(app.desktop_layout());
+    expect(view.getAllByRole("article")).toHaveLength(1);
+    expect(view.getByText("23:59")).toBeTruthy();
   });
 
   it("moves a solve chronologically, then undoes the move without reverting a later result edit", () => {
