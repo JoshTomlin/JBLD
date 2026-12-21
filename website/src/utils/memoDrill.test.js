@@ -46,3 +46,16 @@ it("round-trips review progress in a JBLD backup and accepts older backups witho
   expect(normalizeMemoReviews(restored.memoReviews)).toEqual(progress);
   expect((await readSolveBackup(await createBackupBlob(fields))).memoReviews).toBeUndefined();
 });
+
+it("preserves recent self-ratings per prompt without guessing outcomes from a legacy streak", () => {
+  const legacy = { due: 90000, streak: 2 };
+  const next = rateMemoCard(legacy, "instant", 100);
+  expect(next).toMatchObject({ recentRatings: "I", streak: 3, due: 100 + 4 * 86400000 });
+  const difficult = rateMemoCard(rateMemoCard(next, "missed", 200), "hesitated", 300);
+  expect(difficult).toMatchObject({ recentRatings: "IMH", streak: 0, due: 600300 });
+  let recent = difficult;
+  for (let i = 0; i < 15; i++) recent = rateMemoCard(recent, "instant", i);
+  expect(recent.recentRatings).toBe("H" + "I".repeat(15));
+  const key = buildMemoDeck(rows, "edge", "forward")[0].key;
+  expect(normalizeMemoReviews({ [key]: { ...legacy, recentRatings: "?" } })[key]).toEqual(legacy);
+});

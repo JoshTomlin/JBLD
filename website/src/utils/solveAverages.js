@@ -1,11 +1,19 @@
 function isDnfValue(value) {
-  return value === true || value === "true" || value === 1 || value === "1";
+  return value === true || value === 1 || (typeof value === "string" && /^(?:true|1|dnf)$/i.test(value.trim()));
 }
 
-function getFiniteValues(solveStats, key) {
-  return [...solveStats]
-    .filter(({ DNF, [key]: value }) => !isDnfValue(DNF) && Number.isFinite(parseFloat(value)))
-    .map(({ [key]: value }) => parseFloat(value));
+// Stored measurements are decimal seconds (or a numeric percentage). Never
+// treat the leading "1" in a legacy display string like "1:23" as a PB.
+export function readMeasurement(value) {
+  if (typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())) value = Number(value);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function successfulTime(solve) {
+  if (!solve || isDnfValue(solve.DNF)) return null;
+  // Some legacy imports store an absent total as zero. Zero splits are valid.
+  const time = readMeasurement(solve.time_solve);
+  return time > 0 ? time : null;
 }
 
 function averageValues(values) {
@@ -22,10 +30,7 @@ export function calculateTrimmedAverage(solves) {
     return "";
   }
 
-  const times = solves.map((solve) => {
-    const time = parseFloat(solve.time_solve);
-    return isDnfValue(solve.DNF) || !Number.isFinite(time) ? Infinity : time;
-  }).sort((left, right) => left - right);
+  const times = solves.map((solve) => successfulTime(solve) ?? Infinity).sort((left, right) => left - right);
   // Trim 5% at each end, rounded up: one for Ao5/Ao12, three for Ao50.
   const trimCount = Math.ceil(times.length * 0.05);
   const remaining = times.slice(trimCount, times.length - trimCount);
@@ -36,11 +41,8 @@ export function calculateMeanOfThree(solves) {
   if (solves.length < 3) {
     return "";
   }
-  const lastThree = solves.slice(-3);
-  if (lastThree.some((solve) => isDnfValue(solve.DNF) || !Number.isFinite(parseFloat(solve.time_solve)))) {
-    return "DNF";
-  }
-  return averageValues(lastThree.map((solve) => parseFloat(solve.time_solve)));
+  const times = solves.slice(-3).map(successfulTime);
+  return times.includes(null) ? "DNF" : averageValues(times);
 }
 
 export function computeSessionAggregateStats(solveStats, {
@@ -73,6 +75,9 @@ export function computeSessionAggregateStats(solveStats, {
         : "";
 
   const successfulSolves = solveStats.filter(({ DNF }) => !isDnfValue(DNF));
+  const average = (key) => averageValues(successfulSolves.map((solve) =>
+    key === "time_solve" ? successfulTime(solve) : readMeasurement(solve[key])
+  ).filter(Number.isFinite));
 
   return {
     current,
@@ -80,10 +85,10 @@ export function computeSessionAggregateStats(solveStats, {
     ao5: solveStats.length >= 5 ? calcAverage(solveStats.slice(len - 5, len)) : "",
     ao12: solveStats.length >= 12 ? calcAverage(solveStats.slice(len - 12, len)) : "",
     ao50: solveStats.length >= 50 ? calcAverage(solveStats.slice(len - 50, len)) : "",
-    aoAll: averageValues(getFiniteValues(solveStats, "time_solve")),
-    memo: averageValues(getFiniteValues(solveStats, "memo_time")),
-    exe: averageValues(getFiniteValues(solveStats, "exe_time")),
-    fluid: averageValues(getFiniteValues(solveStats, "fluidness")),
+    aoAll: average("time_solve"),
+    memo: average("memo_time"),
+    exe: average("exe_time"),
+    fluid: average("fluidness"),
     success: `${successfulSolves.length}/${solveStats.length}`,
   };
 }
@@ -97,8 +102,8 @@ export function computeSessionBestStats(solves = []) {
   };
 
   solves.forEach((solve, index) => {
-    const time = parseFloat(solve.time_solve);
-    if (!isDnfValue(solve.DNF) && Number.isFinite(time) && time < result.best.time) {
+    const time = successfulTime(solve);
+    if (time !== null && time < result.best.time) {
       result.best = { time, num: index, solve };
     }
     [["bmo3", 3], ["bao5", 5], ["bao12", 12]].forEach(([key, size]) => {

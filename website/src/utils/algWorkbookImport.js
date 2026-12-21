@@ -79,7 +79,7 @@ function normalizeDateCell(value) {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-function buildEntry({ sheetName, rowIndex, caseCode, description, alg, memoWord, category, notes, lastSeenAt }) {
+function buildEntry({ sheetName, rowIndex, caseCode, description, alg, memoWord, category, notes, lastSeenAt, alternateAlgs }) {
   const pieceType = inferPieceType(sheetName);
   const normalizedDescription = normalizeCell(description);
   const savedAlg = repairLegacyExpandedAlg(normalizedDescription, normalizeCell(alg));
@@ -99,6 +99,7 @@ function buildEntry({ sheetName, rowIndex, caseCode, description, alg, memoWord,
     category: normalizeCell(category) || null,
     notes: normalizeCell(notes) || null,
     lastSeenAt: normalizeDateCell(lastSeenAt),
+    ...(alternateAlgs.length ? { alternateAlgs } : {}),
   };
 }
 
@@ -144,6 +145,10 @@ export function extractAlgLibraryEntriesFromWorkbook(workbook, { restoreBackup =
     const categoryColumnIndex = headerOffset ? resolveOptionalColumnIndex(headerRow, HEADER_CATEGORY_FIELDS) : -1;
     const notesColumnIndex = headerOffset ? resolveOptionalColumnIndex(headerRow, HEADER_NOTES_FIELDS) : -1;
     const lastSeenColumnIndex = headerOffset ? resolveOptionalColumnIndex(headerRow, HEADER_LAST_SEEN_FIELDS) : -1;
+    const alternateColumns = headerRow
+      .map((header, index) => ({ index, order: Number(/^alternate alg (\d+)$/i.exec(normalizeCell(header))?.[1]) }))
+      .filter(({ order }) => order > 0)
+      .sort((a, b) => a.order - b.order);
     if (restoreBackup && (!headerOffset || descriptionColumnIndex < 0 || algColumnIndex < 0 || memoColumnIndex < 0)) {
       throw new Error(`The ${sheetName} sheet is missing JBLD workbook columns.`);
     }
@@ -159,6 +164,9 @@ export function extractAlgLibraryEntriesFromWorkbook(workbook, { restoreBackup =
       const category = categoryColumnIndex >= 0 ? normalizeCell(row[categoryColumnIndex]) : "";
       const notes = notesColumnIndex >= 0 ? normalizeCell(row[notesColumnIndex]) : "";
       const lastSeenAt = lastSeenColumnIndex >= 0 ? row[lastSeenColumnIndex] : "";
+      // Omitting this field leaves existing alternates untouched when an
+      // older workbook has no columns or the user left this row blank.
+      const alternateAlgs = alternateColumns.map(({ index }) => normalizeCell(row[index])).filter(Boolean);
 
       // In an exported library each field is already the user's saved value.
       // A blank algorithm or description is valid, including memo-only cases.
@@ -168,6 +176,7 @@ export function extractAlgLibraryEntriesFromWorkbook(workbook, { restoreBackup =
           piece_type: inferPieceType(sheetName), sheet_name: sheetName, row_index: index + 2,
           case_code: caseCode, description: normalizeCell(row[descriptionColumnIndex]), alg,
           memo_word: memoWord, category, notes, last_seen_at: normalizeDateCell(lastSeenAt),
+          ...(alternateAlgs.length ? { alternate_algs: alternateAlgs } : {}),
         });
         return;
       }
@@ -187,6 +196,7 @@ export function extractAlgLibraryEntriesFromWorkbook(workbook, { restoreBackup =
           category,
           notes,
           lastSeenAt,
+          alternateAlgs,
         })
       );
     });

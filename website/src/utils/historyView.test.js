@@ -24,3 +24,12 @@ it("includes late-added columns and quotes CSV fields with commas and quotes", (
   expect(text).toContain('"dnf_reason"');
   expect(text).toContain('"Memo, ""A"""');
 });
+
+it("uses the same timed successes for the graph, PB, ranking and means without hiding records", () => {
+  const rows = ["8.45", "1:22", 0, -3, "2s", 7, null].map((time_solve, i) => ({ time_solve, id: "s" + i }));
+  expect(historyView(rows)).toMatchObject({
+    chartTimes: [8.45, 7], completedCount: 7, dnfCount: 0, best: 7,
+  });
+  expect(historyView(rows).recent).toHaveLength(7);
+  expect(rows.map((r) => rankInHistory(r, rows))).toEqual([2, null, null, null, null, 1, null]);
+});

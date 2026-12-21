@@ -64,16 +64,27 @@ export function nextMemoCard(cards, reviews, retries, turn, previous, { extra = 
   return drawCard(ordered.slice(0, 5), previous, random);
 }
 
+// Keep a short history per exact prompt. The key already includes direction,
+// phase, pair and word. An edited word starts fresh, and an old scheduling
+// streak alone cannot tell us which reviews were missed or hesitant.
+const grade = { instant: "I", hesitated: "H", missed: "M" };
+const recentGrades = (value) => typeof value === "string" && /^[IHM]+$/.test(value) ? value.slice(-16) : "";
+
 export function rateMemoCard(previous, rating, now = Date.now()) {
   const streak = rating === "instant" ? Math.min((previous?.streak || 0) + 1, 5) : 0;
   const interval = streak ? 2 ** (streak - 1) * day : (rating === "missed" ? 2 : 10) * minute;
-  return { due: now + interval, streak };
+  const recentRatings = (recentGrades(previous?.recentRatings) + grade[rating]).slice(-16);
+  return { due: now + interval, streak, recentRatings };
 }
 
 export function normalizeMemoReviews(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter(([key, r]) => key.startsWith("[") && r &&
-    Number.isFinite(r.due) && Number.isInteger(r.streak) && r.streak >= 0 && r.streak <= 5));
+    Number.isFinite(r.due) && Number.isInteger(r.streak) && r.streak >= 0 && r.streak <= 5)
+    .map(([key, r]) => {
+      const recentRatings = recentGrades(r.recentRatings);
+      return [key, { due: r.due, streak: r.streak, ...(recentRatings && { recentRatings }) }];
+    }));
 }
 
 export function readMemoReviews() {

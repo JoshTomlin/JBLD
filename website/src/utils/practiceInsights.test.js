@@ -49,6 +49,47 @@ it("compares equal windows and avoids a trend on sparse or DNF-heavy samples", (
   expect(attemptWindow(rows.slice(0, 19)).comparable).toBe(false);
 });
 
+it("counts successful attempts independently of missing or malformed times", () => {
+  const rows = ["0", " ", "2:15", false, -8, "6s", "10.5", 11.5].map((time_solve) => ({ time_solve }));
+  expect(attemptWindow(rows).current).toEqual({ total: 8, successes: 8, timed: 2, median: 11 });
+});
+
+it("requires repeated evidence across solves and limits each correction to one vote", () => {
+  const repeat = row("EF", { exec: 4 });
+  const peers = Array.from({ length: 5 }, (_, i) => solve(i, [row("AB")]));
+  const one = solve(6, [repeat, row("EF", { exec: 8 }), repeat]);
+  const two = solve(7, [row("EF", { exec: 2 })]);
+  expect(practicePlan([...peers, one], [], observe).slow).toEqual([]);
+  expect(practicePlan([...peers, one, two], [], observe).slow[0])
+    .toMatchObject({ n: 2, typical: 3, attempts: 7, peerCount: 5 });
+  const onePeer = solve(5, Array.from({ length: 5 }, () => row("AB")));
+  expect(practicePlan([onePeer, one, two], [], observe).slow).toEqual([]);
+});
+
+it("separates observed executions of a case while treating half-turn spellings as equivalent", () => {
+  const peers = Array.from({ length: 5 }, (_, i) => solve(i, [row("AB")]));
+  const first = solve(6, [row("EF", { alg: "U M2' U'", exec: 4 })]);
+  const other = solve(7, [row("EF", { alg: "D M2 D'", exec: 3 })]);
+  const same = solve(8, [row("EF", { alg: "U  M2 U’", exec: 6 })]);
+  const once = [...peers, first, other];
+  const twice = [...once, same];
+  expect(practicePlan(once, [], observe).slow).toEqual([]);
+  expect(practicePlan(twice, [], observe).slow[0])
+    .toMatchObject({ n: 2, typical: 5, metric: "exec", execution: "U M2 U'" });
+  expect(practicePlan(twice, [], observe, other).slow).toEqual([]);
+  expect(practicePlan(twice, [], observe, same).slow[0]).toMatchObject({ n: 2, typical: 5 });
+  expect(commHistory(twice.flatMap(observe))[0]).toMatchObject({ token: "EF", count: 3 });
+});
+
+it("keeps the selected case's phase transition separate from ordinary slow gaps", () => {
+  const peers = Array.from({ length: 5 }, (_, i) => solve(i, [row("AB"), row("CD")]));
+  const ordinary = [6, 7].map((i) => solve(i, [row("AB"), row("EF", { recog: 3 })]));
+  const transition = solve(8, [row("AB", { phase: "corner" }), row("EF", { recog: 3 })]);
+  const all = [...peers, ...ordinary, transition];
+  expect(practicePlan(all, [], observe).slow[0]).toMatchObject({ context: "ordinary", metric: "gap" });
+  expect(practicePlan(all, [], observe, transition).slow).toEqual([]);
+});
+
 it("scores recoverable time from 50 comparable attempts, without attributing any DNF to a case", () => {
   const rows = Array.from({ length: 51 }, (_, i) => solve(i, [row("XY"), i < 7 ?
     row("JF", { recog: 0.83 }) : row("AB")], { DNF: i % 3 === 0 }));
@@ -121,4 +162,22 @@ it("uses trace history for targeted Identify practice without treating sticker r
   expect(plan.trace).toMatchObject({ sticker: "FR", misses: 2, count: 3, wrong: "P", wrongCount: 2 });
   expect(plan.retry).toEqual([]);
   expect(practicePlan([], history, observe, null, "corners").trace).toBeUndefined();
+});
+
+it("does not attribute stale confusions to a newly assigned Trace answer", () => {
+  const old = { mode: "trace", pieceType: "edge", caseCode: "J", sticker: "FR", matched: false, firstError: "P" };
+  const recent = { ...old, caseCode: "P", firstError: "J" };
+  const switched = [old, old, old, recent];
+  expect(practicePlan([], switched, observe).trace).toBeUndefined();
+  expect(practicePlan([], [...switched, recent], observe).trace)
+    .toMatchObject({ misses: 2, count: 2, wrong: "J", wrongCount: 2 });
+  expect(practicePlan([], [...switched, old], observe).trace).toBeUndefined();
+});
+
+it("excludes pasted answers and batched reads from per-sticker accuracy without dropping legacy or assisted reads", () => {
+  const row = { mode: "trace", pieceType: "edge", caseCode: "J", sticker: "FR", matched: false };
+  const reads = [row, { ...row, timingExcluded: "paste" }, { ...row, timingExcluded: "batch", matched: true }];
+  expect(practicePlan([], reads, observe).trace).toBeUndefined();
+  const reveal = { ...row, revealed: true, timingExcluded: "reveal", firstResponseMs: null };
+  expect(practicePlan([], [...reads, reveal], observe).trace).toMatchObject({ count: 2, misses: 2 });
 });

@@ -27,6 +27,47 @@ it("restores edited workbook cells literally, including memo-only cases", async 
   ]));
 });
 
+it("round-trips alternate algorithms in separate cells alongside the preferred algorithm", async () => {
+  const alternateAlgs = ["[M' : [L' S L, U]]", "R U R'\nU'", "(U M U M')2"];
+  const { buffer } = exportAlgLibraryWorkbook([
+    { piece_type: "edge", case_code: "AB", alg: "M2 U", alternate_algs: alternateAlgs, memo_word: "Abe" },
+    { piece_type: "edge", case_code: "CD", alg: "R2 U2", alternate_algs: [] },
+    { piece_type: "corner", case_code: "AB", alg: "R U R'", alternate_algs: ["L U L'"] },
+  ]);
+  const XLSX = require("xlsx/dist/xlsx.full.min.js");
+  const { Sheets } = XLSX.read(buffer, { type: "array" });
+  expect(Sheets.Edges.H1.v).toBe("Alternate Alg 1");
+  expect(Sheets.Edges.J1.v).toBe("Alternate Alg 3");
+  expect(Sheets.Corners.I1).toBeUndefined();
+  const file = new File([buffer], "library.xlsx");
+  const [edge, other, corner] = await importAlgWorkbookFile(file, { restoreBackup: true });
+  expect(edge).toMatchObject({ alg: "M2 U", memo_word: "Abe", alternate_algs: alternateAlgs });
+  expect(other).not.toHaveProperty("alternate_algs");
+  expect(corner).toMatchObject({ alg: "R U R'", alternate_algs: ["L U L'"] });
+  const [imported] = await importAlgWorkbookFile(file);
+  expect(imported.alternateAlgs).toEqual(alternateAlgs);
+});
+
+it("preserves local alternates for old and blank rows and respects numbered column order", () => {
+  const XLSX = require("xlsx/dist/xlsx.full.min.js");
+  const original = ["Case", "Description", "Alg", "Memo Word", "Category", "Notes", "Last Seen"];
+  const workbook = {
+    SheetNames: ["Edges", "Corners"],
+    Sheets: {
+      Edges: XLSX.utils.aoa_to_sheet([original, ["AB", "", "R", "Abe"]]),
+      Corners: XLSX.utils.aoa_to_sheet([
+        [...original, "Alternate Alg 3", "Alternate Alg 1", "Alternate Alg 2"],
+        ["AB", "", "U", "Abe", "", "", "", "  ", "", ""],
+        ["CD", "", "D", "", "", "", "", "L U", "R U", ""],
+      ]),
+    },
+  };
+  const [legacy, blank, edited] = extractAlgLibraryEntriesFromWorkbook(workbook, { restoreBackup: true });
+  expect(legacy).not.toHaveProperty("alternate_algs");
+  expect(blank).not.toHaveProperty("alternate_algs");
+  expect(edited.alternate_algs).toEqual(["R U", "L U"]);
+});
+
 describe("algWorkbookImport", () => {
   it("extracts corner and edge entries and expands comm notation", () => {
     const workbook = {

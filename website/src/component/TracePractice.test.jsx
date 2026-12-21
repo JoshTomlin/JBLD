@@ -19,6 +19,7 @@ const answer = () => DEFAULT_LETTER_PAIRS[prompt().occupant];
 const pad = () => within(screen.getByRole("group", { name: "Letter pad" }));
 const tapLetter = (name) => fireEvent.click(pad().getByRole("button", { name, exact: true }));
 const pressKey = (key) => fireEvent.keyDown(document.body, { key });
+const pasteAnswer = (text) => fireEvent.paste(document.body, { clipboardData: { getData: () => text } });
 
 function seedFullScramble(seed) {
   jest.spyOn(Math, "random").mockImplementation(() => {
@@ -196,7 +197,8 @@ it("starts a fresh chain with precisely the selected target count", () => {
 it("starts the timer on demand, measures each phase and freezes it on the last edge", () => {
   let now = 7000;
   jest.spyOn(performance, "now").mockImplementation(() => now);
-  render(<TracePractice />);
+  const onReads = jest.fn();
+  render(<TracePractice onReads={onReads} />);
   fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
   seedFullScramble(11);
   expect(screen.queryByRole("timer")).toBeNull();
@@ -212,8 +214,12 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
     const corner = Boolean(screen.queryByText(/^Corners · \d+ of \d+$/));
     if (!corner && cornerTime === null) cornerTime = now - start;
     now += corner ? 400 : 700;
-    if (screen.queryByText("Cycle break")) breaks++;
+    const startsAtBreak = Boolean(screen.queryByText("Cycle break"));
+    if (startsAtBreak) breaks++;
     tapLetter(answer());
+    expect(onReads.mock.calls[reads][0][0]).toMatchObject({
+      firstResponseMs: corner ? 400 : 700, timed: true, startsAtBreak,
+    });
     reads++;
   }
   expect(cornerTime).toBeGreaterThan(0);
@@ -232,6 +238,109 @@ it("starts the timer on demand, measures each phase and freezes it on the last e
   expect(screen.queryByRole("timer")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Restart" }));
   expect(screen.getByRole("button", { name: "Start timed" })).toBeTruthy();
+});
+
+it("times the first submission even after mistakes, Reveal and a repeat of the same sticker", () => {
+  let now = 100;
+  jest.spyOn(performance, "now").mockImplementation(() => now);
+  jest.spyOn(Math, "random").mockReturnValue(0);
+  const onReads = jest.fn();
+  render(<TracePractice focus={{ pieceType: "edge", sticker: "FR" }} onReads={onReads} />);
+  const sticker = currentSlot();
+  now += 365;
+  tapLetter("A");
+  now += 530;
+  tapLetter("B");
+  fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
+  now += 2000;
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(onReads.mock.calls[0][0][0]).toMatchObject({
+    sticker, firstError: "A", firstResponseMs: 365, matched: false, revealed: true, skipped: true,
+  });
+  now += 380;
+  pressKey(answer());
+  expect(onReads.mock.calls[1][0][0]).toMatchObject({ sticker, firstError: null, firstResponseMs: 380, matched: true });
+  now += 115;
+  fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
+  now += 500;
+  tapLetter(answer());
+  expect(onReads.mock.calls[2][0][0]).toMatchObject({
+    matched: false, revealed: true, skipped: false, timingExcluded: "reveal", firstResponseMs: null,
+  });
+});
+
+it("drops interrupted prompt times and resumes on the next prompt", () => {
+  let now = 500;
+  jest.spyOn(performance, "now").mockImplementation(() => now);
+  const onReads = jest.fn();
+  render(<TracePractice onReads={onReads} />);
+  const modal = document.createElement("dialog");
+  modal.setAttribute("open", "");
+  document.body.appendChild(modal);
+  fireEvent.focusIn(modal);
+  modal.remove();
+  now += 5000;
+  tapLetter(answer());
+  fireEvent(window, new Event("blur"));
+  now += 20000;
+  tapLetter(answer());
+  fireEvent(document, new Event("visibilitychange"));
+  now += 60000;
+  fireEvent(document, new Event("visibilitychange"));
+  tapLetter(answer());
+  for (const [reads] of onReads.mock.calls) {
+    expect(reads[0]).toMatchObject({ firstResponseMs: null, timingExcluded: "interrupted", matched: true });
+  }
+  now += 315;
+  tapLetter(answer());
+  expect(onReads.mock.calls[3][0][0]).toMatchObject({ firstResponseMs: 315, matched: true });
+});
+
+it("does not infer individual response times from pasted sequences or save clipboard text", () => {
+  let now = 500;
+  jest.spyOn(performance, "now").mockImplementation(() => now);
+  const onReads = jest.fn();
+  render(<TracePractice onReads={onReads} />);
+  fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
+  seedFullScramble(11);
+  fireEvent.click(screen.getByRole("button", { name: "Untimed" }));
+  now += 1500;
+  pasteAnswer("XWQV");
+  const [batch] = onReads.mock.calls[0];
+  expect(batch).toHaveLength(4);
+  for (const read of batch) {
+    expect(read).toMatchObject({ firstResponseMs: null, timingExcluded: "batch", timed: false });
+  }
+  now += 900;
+  pasteAnswer("private clipboard text");
+  now += 400;
+  tapLetter(answer());
+  expect(onReads.mock.calls[1][0][0]).toMatchObject({
+    matched: false, firstResponseMs: null, timingExcluded: "paste", firstError: null,
+  });
+  expect(JSON.stringify(onReads.mock.calls)).not.toContain("private clipboard text");
+  now += 365;
+  tapLetter(answer());
+  expect(onReads.mock.calls[2][0][0]).toMatchObject({ firstResponseMs: 365, startsAtBreak: true });
+});
+
+it("preserves an earlier individual mistake when a batch finishes the remaining prompts", () => {
+  let now = 100;
+  jest.spyOn(performance, "now").mockImplementation(() => now);
+  const onReads = jest.fn();
+  render(<TracePractice onReads={onReads} />);
+  fireEvent.click(screen.getByRole("button", { name: "Full scramble" }));
+  seedFullScramble(11);
+  fireEvent.click(screen.getByRole("button", { name: "Untimed" }));
+  now += 325;
+  tapLetter("A");
+  fireEvent(window, new Event("blur"));
+  now += 2000;
+  pasteAnswer("XW");
+  expect(onReads.mock.calls[0][0]).toMatchObject([
+    { caseCode: "X", matched: false, firstError: "A", firstResponseMs: 325 },
+    { caseCode: "W", firstError: null, firstResponseMs: null, timingExcluded: "batch" },
+  ]);
 });
 
 it("drills the stickers of a selected piece and records corrected, revealed, and first-try reads", () => {

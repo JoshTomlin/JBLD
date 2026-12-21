@@ -1,4 +1,4 @@
-import { computeSessionAggregateStats, isDnfValue } from "./solveAverages";
+import { computeSessionAggregateStats, isDnfValue, successfulTime } from "./solveAverages";
 import { formatSydneyIso } from "./sydneyTime";
 
 // History updates replace the affected arrays. A timer tick or new cube turn
@@ -14,9 +14,9 @@ export function historyView(history, scope = "all") {
   const solves = scope === "all" ? history : history.filter((solve) => solve.practice_type === scope);
   const recent = solves.slice().reverse();
   const successful = solves.filter((solve) => !isDnfValue(solve.DNF));
-  const timed = successful.filter((solve) => Number.isFinite(parseFloat(solve.time_solve)));
-  const chartTimes = timed.slice(-20).map((solve) => parseFloat(solve.time_solve));
-  const best = timed.reduce((min, solve) => Math.min(min, parseFloat(solve.time_solve)), Infinity);
+  const timed = successful.map(successfulTime).filter(Number.isFinite);
+  const chartTimes = timed.slice(-20);
+  const best = timed.reduce((min, time) => Math.min(min, time), Infinity);
   const summary = {
     solves, recent, chartTimes, best: timed.length ? best : null,
     completedCount: successful.length, dnfCount: solves.length - successful.length,
@@ -34,9 +34,10 @@ export function rankInHistory(solve, pool) {
   let ranks = rankings.get(pool);
   if (!ranks) {
     ranks = new Map();
-    pool.filter((row) => !isDnfValue(row.DNF) && Number.isFinite(parseFloat(row.time_solve)))
-      .sort((a, b) => parseFloat(a.time_solve) - parseFloat(b.time_solve))
-      .forEach((row, i) => {
+    pool.map((row) => ({ row, time: successfulTime(row) }))
+      .filter(({ time }) => time !== null)
+      .sort((a, b) => a.time - b.time)
+      .forEach(({ row }, i) => {
         if (row.id) ranks.set("id:" + row.id, i + 1);
         if (row.date && !ranks.has(row.date)) ranks.set(row.date, i + 1);
       });

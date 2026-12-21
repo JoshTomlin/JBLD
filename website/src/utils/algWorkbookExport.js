@@ -49,8 +49,13 @@ export function exportAlgLibraryWorkbook(entries = []) {
       normalizeCell(entry.category),
       normalizeCell(entry.notes),
       formatSydneyIso(entry.last_seen_at),
+      ...(Array.isArray(entry.alternate_algs) ? entry.alternate_algs.map(normalizeCell) : []),
     ]);
-    const sheet = XLSX.utils.aoa_to_sheet([HEADER_ROW, ...rows]);
+    // A comm can contain commas and line breaks. Keep each alternate in
+    // its own cell and leave the original seven column positions intact.
+    const count = rows.reduce((max, row) => Math.max(max, row.length - HEADER_ROW.length), 0);
+    const headers = HEADER_ROW.concat(Array.from({ length: count }, (_, i) => `Alternate Alg ${i + 1}`));
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
     XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
   });
 

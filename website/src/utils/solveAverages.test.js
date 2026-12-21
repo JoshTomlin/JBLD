@@ -146,6 +146,27 @@ describe("solveAverages", () => {
     expect(computeSessionAggregateStats([]).ao50).toBe("");
   });
 
+  it("retains attempts but excludes invalid totals from averages and personal bests", () => {
+    const solves = solvesFor(["1:23.45", "2s", -10, " ", 0, " 8.50 ", "10.50"]);
+    expect(computeSessionAggregateStats(solves)).toMatchObject({
+      current: "10.50", aoAll: 9.5, mo3: "DNF", ao5: "DNF", success: "7/7",
+    });
+    expect(computeSessionBestStats(solves).best).toMatchObject({ time: 8.5, num: 5 });
+    expect(calculateTrimmedAverage(solvesFor(["2s", 1, 2, 3, 4]))).toBe(3);
+  });
+
+  it("accepts zero splits independently and respects DNF flags in legacy records", () => {
+    const rows = [
+      { time_solve: 10, memo_time: "0", exe_time: "10.0" },
+      { time_solve: 12, memo_time: 4, exe_time: 8 },
+      { time_solve: 14, memo_time: -5, exe_time: "3 seconds" },
+      { time_solve: 16, memo_time: " ", exe_time: true },
+      { time_solve: 1, DNF: " True " },
+      { time_solve: 2, DNF: "DNF" },
+    ];
+    expect(computeSessionAggregateStats(rows)).toMatchObject({ aoAll: 13, memo: 2, exe: 9, success: "4/6" });
+  });
+
   it("recalculates best windows for each session, including after deletion", () => {
     const first = computeSessionBestStats(solvesFor([1, 10, 20, 30, 100]));
     expect(first.bao5.time).toBe(20);

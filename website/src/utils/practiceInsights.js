@@ -1,8 +1,8 @@
 import { buildCaseKey } from "./commIdentity";
 import { normalizeAlgLibraryCaseCode } from "./algLibrarySpecialCases";
-import { isDnfValue } from "./solveAverages";
+import { normalizeNotationText } from "./commNotation";
+import { isDnfValue, readMeasurement, successfulTime } from "./solveAverages";
 
-const valid = (value) => value != null && value !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
 const mean = (values) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 function median(values) {
   if (!values.length) return null;
@@ -15,7 +15,7 @@ export function attemptWindow(solves) {
   const recent = solves.slice(-20);
   function summary(rows) {
     const successes = rows.filter((row) => !isDnfValue(row.DNF));
-    const times = successes.filter((row) => valid(row.time_solve)).map((row) => Number(row.time_solve));
+    const times = successes.map(successfulTime).filter(Number.isFinite);
     return { total: rows.length, successes: successes.length, median: median(times), timed: times.length };
   }
   const current = summary(recent.slice(-10));
@@ -39,7 +39,7 @@ function gapContext(rows, index) {
   if (!previous || previous.phase === "unknown") return null;
   if (previous.phase !== row.phase) return "transition";
   if (row.is_cycle_break || row.isCycleBreak) return "break";
-  if (!row.special_type && row.raw_comm?.length === 3) {
+  if (!row.special_type && Array.isArray(row.raw_comm) && row.raw_comm.length === 3) {
     const target = piece(row.raw_comm[1]);
     if (rows.slice(index + 1).some((later) => later?.phase === row.phase && !later.special_type &&
       Array.isArray(later.raw_comm) && later.raw_comm.slice(1).some((token) => piece(token) === target))) {
@@ -57,15 +57,19 @@ export function observeSolve(solve, readRows) {
   const measured = usable(solve);
   const observations = [];
   rows.forEach((row, index) => {
-    if (!row?.lookup || row.phase === "unknown" || !row.lookup.caseCode || row.lookup.caseCode.includes("?")) return;
+    const code = row?.lookup?.caseCode;
+    if (row?.phase === "unknown" || typeof code !== "string" || !code.trim() || code.includes("?")) return;
     const context = gapContext(rows, index);
-    const moves = Number(row.alg_length || row.moveCount || String(row.alg || "").trim().split(/\s+/).filter(Boolean).length);
+    const execution = normalizeNotationText(row.alg).replace(/2'/g, "2");
+    const length = readMeasurement(row.alg_length || row.moveCount);
+    const moves = Number.isInteger(length) && length > 0 ? length : (execution ? execution.split(" ").length : 0);
+    const exec = measured ? readMeasurement(row.exec) : null;
     observations.push({
       ...row.lookup, key: buildCaseKey(row, settings),
       token: row.lookup.label, phase: row.lookup.pieceType,
-      when: new Date(solve.date || 0).getTime() || 0, index, moves,
-      gap: measured && context && valid(row.recog) ? Number(row.recog) : null,
-      exec: measured && valid(row.exec) && Number(row.exec) > 0 ? Number(row.exec) : null,
+      when: new Date(solve.date || 0).getTime() || 0, index, moves, execution,
+      gap: measured && context ? readMeasurement(row.recog) : null,
+      exec: exec > 0 ? exec : null,
       context, mode: solve.practice_type || "full", solve,
     });
   });
@@ -94,16 +98,33 @@ export function commHistory(observations, order = "recent", limit = 8) {
   }).sort((a, b) => (order === "frequent" && b.count - a.count) || byTime(a, b)).slice(0, limit);
 }
 
-function rankedSpeed(observations, solves) {
+// The same directed case can have several algorithms. Separate executions by
+// recorded sequence, or by length on older rows with no move text. A gap
+// belongs to the case and its surrounding context, regardless of the algorithm.
+function speedKey(item, metric) {
+  const variant = metric === "gap" ? item.context : item.execution || item.moves;
+  return JSON.stringify([item.key, item.mode, variant]);
+}
+
+function rankedSpeed(observations, solves, focus) {
   const results = [];
   for (const metric of ["gap", "exec"]) {
     const timed = observations.filter((item) => Number.isFinite(item[metric]));
-    const key = (item) => JSON.stringify([item.key, item.mode, metric === "gap" ? item.context : null]);
-    for (const samples of groupBy(timed, key)) {
+    const key = (item) => speedKey(item, metric);
+    const selected = focus && new Set(focus.map(key));
+    // A correction can repeat the same case several times in one solve. Give
+    // that solve one vote both in the case estimate and in peer comparisons.
+    const groups = groupBy(timed, key).map((group) =>
+      groupBy(group, (item) => item.solve).map((repeats) => repeats.length === 1 ? repeats[0] : {
+        ...repeats[repeats.length - 1], [metric]: median(repeats.map((item) => item[metric])),
+      }));
+    const comparable = groups.flat();
+    for (const samples of groups) {
       if (samples.length < 2) continue;
       const latest = samples[samples.length - 1];
+      if (selected && !selected.has(key(latest))) continue;
       const moves = median(samples.map((item) => item.moves));
-      const peers = timed.filter((item) => item.key !== latest.key && item.mode === latest.mode &&
+      const peers = comparable.filter((item) => item.key !== latest.key && item.mode === latest.mode &&
         item.phase === latest.phase && (metric === "gap" ? item.context === latest.context :
           (moves && item.moves && Math.abs(item.moves - moves) <= 2)));
       if (peers.length < 5) continue;
@@ -151,13 +172,21 @@ function reliability(records, solves, observations) {
 }
 
 function traceFocus(records, mode) {
-  const reads = records.filter((row) => row?.mode === "trace" && row.sticker &&
+  const reads = records.filter((row) => row?.mode === "trace" && row.sticker && row.caseCode &&
+    row.timingExcluded !== "paste" && row.timingExcluded !== "batch" &&
+    (typeof row.matched === "boolean" || row.revealed || row.skipped) &&
     (mode === "all" || mode === row.pieceType + "s")).slice(-1000);
-  return groupBy(reads, (row) => row.sticker).map((group) => {
+  return groupBy(reads, (row) => row.sticker).map((history) => {
+    // The user can change letter schemes. Only compare reads made since
+    // this sticker last switched to its current answer.
+    const latest = history[history.length - 1];
+    let first = history.length - 1;
+    while (first > 0 && history[first - 1].caseCode === latest.caseCode) first--;
+    const group = history.slice(first);
     const misses = group.filter((row) => !row.matched || row.revealed || row.skipped);
     const errors = misses.filter((row) => row.firstError);
     const confusion = groupBy(errors, (row) => row.firstError).sort((a, b) => b.length - a.length)[0];
-    return { ...group[group.length - 1], misses: misses.length, count: group.length,
+    return { ...latest, misses: misses.length, count: group.length,
       wrong: confusion?.[0]?.firstError, wrongCount: confusion?.length,
       score: misses.length / (group.length + 5) };
   }).filter((r) => r.misses >= 2).sort((a, b) => b.score - a.score)[0];
@@ -172,11 +201,10 @@ export function practicePlan(solves, records, observe, selected = null, scope = 
   const window = solves.filter((s) => usable(s) && (s.comm_stats?.length || s.dnf_confirmation?.caseRef) &&
     (mode === "all" || s.practice_type === mode)).slice(-50);
   const focus = selected ? observe(selected) : null;
-  const focusKeys = new Set(focus?.map((item) => item.key));
   const focusRefs = new Set(focus?.map(libraryKey));
   if (selected?.dnf_confirmation?.caseRef) focusRefs.add(libraryKey(selected.dnf_confirmation.caseRef));
   const measured = window.flatMap(observe);
-  const speed = rankedSpeed(measured, window).filter((r) => !selected || focusKeys.has(r.key));
+  const speed = rankedSpeed(measured, window, focus);
   const accuracy = reliability(history, selected ? [selected] : window, focus || measured)
     .filter((r) => (!selected || focusRefs.has(libraryKey(r))) &&
       (mode === "all" || (mode === "edges" ? ["edge", "flip"] : ["corner", "twist"]).includes(r.pieceType)));

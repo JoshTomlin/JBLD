@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import TraceCube from "./TraceCube";
 import RecognitionPiece from "./RecognitionPiece";
 import { TraceClock, FullTraceResult } from "./FullTraceResult";
@@ -108,6 +108,50 @@ export function useLetterKeys({ letters, containerRef, onLetter, onPasteAnswer, 
   return [typed, clearTyped];
 }
 
+// Keep the first response independent of visual feedback and the full scramble
+// clock. Consecutive prompts can show the same sticker in a focused drill.
+function useFirstResponse(step) {
+  const prompt = useRef(null);
+  useLayoutEffect(() => {
+    prompt.current = step ? { step, shownAt: performance.now(), interrupted: document.hidden } : null;
+  }, [step]);
+
+  useEffect(() => {
+    const interrupt = () => {
+      if (prompt.current) prompt.current.interrupted = true;
+    };
+    const checkDialog = (event) => {
+      if (event.target.closest?.('dialog[open], [aria-modal="true"]')) interrupt();
+    };
+    document.addEventListener("visibilitychange", interrupt);
+    document.addEventListener("focusin", checkDialog);
+    window.addEventListener("blur", interrupt);
+    window.addEventListener("pagehide", interrupt);
+    return () => {
+      document.removeEventListener("visibilitychange", interrupt);
+      document.removeEventListener("focusin", checkDialog);
+      window.removeEventListener("blur", interrupt);
+      window.removeEventListener("pagehide", interrupt);
+    };
+  }, []);
+
+  return (excluded) => {
+    const current = prompt.current;
+    // A previous hardware-key listener may still be waiting for effect cleanup.
+    if (!current || current.step !== step) return null;
+    if (!current.first) {
+      const elapsed = Math.round(performance.now() - current.shownAt);
+      let timingExcluded = excluded;
+      if (!excluded && (current.interrupted || document.hidden)) timingExcluded = "interrupted";
+      if (!timingExcluded && (!Number.isFinite(elapsed) || elapsed <= 0)) timingExcluded = "clock";
+      current.first = {
+        firstResponseMs: timingExcluded ? null : elapsed, timingExcluded, failed: false, firstError: null,
+      };
+    }
+    return current.first;
+  };
+}
+
 function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, onLengthChange, focusSticker, onReads }) {
   const full = mode === "full";
   const identify = mode === "identify";
@@ -122,15 +166,15 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   const [cornerSplit, setCornerSplit] = useState(0);
   const [finishedAt, setFinishedAt] = useState(null);
   const exercise = useRef(null);
-  const firstError = useRef(null);
   const step = full ? round?.prompt : round?.targets[position];
+  const firstResponse = useFirstResponse(step);
   const activePiece = step?.pieceType || pieceType;
   const letters = useMemo(() => getDrillTargetGroups(activePiece, settings, { includeBuffer: true })
     .flatMap((group) => group.stickers.map(({ letter }) => letter)), [activePiece, settings]);
   const timed = startedAt !== null;
   const [typed, clearTyped] = useLetterKeys({
     letters, containerRef, onLetter: checkAnswer,
-    onPasteAnswer: (value) => checkAnswer(value, !timed), disabled: !step,
+    onPasteAnswer: (value) => checkAnswer(value, { pasted: true }), disabled: !step,
   });
 
   const ready = full && !round;
@@ -142,7 +186,6 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
   }, [ready]);
 
   function startFull(withTimer) {
-    firstError.current = null;
     const session = startFullTrace(makeRound());
     const now = performance.now();
     setRound(session);
@@ -164,19 +207,27 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
     rejectLetter(null);
   }
 
-  function scoreRead(count, skipped) {
-    const firstTry = count - (rejection || revealed || skipped ? 1 : 0);
+  function scoreRead(count, skipped, first) {
+    const firstTry = count - (first.failed || revealed || skipped ? 1 : 0);
     setScore((previous) => ({ firstTry: previous.firstTry + firstTry, total: previous.total + count }));
     if (onReads) {
       const reads = full ? round.phases[round.phaseIndex].reads.slice(round.readIndex, round.readIndex + count)
         : round.targets.slice(position, position + count);
-      onReads(reads.map((read, index) => ({
-        mode: "trace", exercise: mode, pieceType: read.pieceType, caseCode: read.letter, sticker: read.sticker,
-        firstError: index === 0 ? firstError.current : null, matched: index > 0 || firstTry === count,
-        skipped: index === 0 && skipped, revealed: index === 0 && revealed,
-      })));
+      onReads(reads.map((read, index) => {
+        // A pasted sequence advances several targets in one submission. Only
+        // the displayed target could have had an earlier, individual attempt.
+        const batch = index > 0 || (count > 1 && first.timingExcluded === "paste");
+        const timingExcluded = batch ? "batch" : first.timingExcluded;
+        return {
+          mode: "trace", exercise: mode, pieceType: read.pieceType, caseCode: read.letter, sticker: read.sticker,
+          ...(full && { timed, startsAtBreak: read.startsAtBreak }),
+          firstResponseMs: timingExcluded ? null : first.firstResponseMs,
+          ...(timingExcluded && { timingExcluded }),
+          firstError: index === 0 ? first.firstError : null, matched: index > 0 || firstTry === count,
+          skipped: index === 0 && skipped, revealed: index === 0 && revealed,
+        };
+      }));
     }
-    firstError.current = null;
   }
 
   function advanceFull(next) {
@@ -189,11 +240,11 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
     setRound(next);
   }
 
-  function advanceShort(count, skipped) {
+  function advanceShort(count, skipped, first) {
     const next = position + count;
     const complete = next === round.targets.length;
     const shown = round.targets.slice(complete ? 0 : position, next).map(({ letter }) => letter).join(" ");
-    scoreRead(count, skipped);
+    scoreRead(count, skipped, first);
     resetInput(skipped ? `Shown · ${step.letter}` : !identify && complete ? `${shown} · Complete` : `${shown} ✓`);
     if (complete) {
       setRound(makeRound(identify ? step.sticker : undefined));
@@ -203,8 +254,11 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
     }
   }
 
-  function checkAnswer(value, allowSequence = false, skipped = false) {
+  function checkAnswer(value, { pasted = false, skipped = false } = {}) {
     if (!value.trim() || !step) return;
+    const first = firstResponse(pasted ? "paste" : null);
+    if (!first) return;
+    const allowSequence = pasted && !timed;
     const expected = [];
     if (full) {
       let next = round;
@@ -213,7 +267,7 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
         expected.push(read.letter);
         next = advanceFullTrace(next, read.sticker);
         if (matchesTraceAnswer(value, expected)) {
-          scoreRead(expected.length, skipped);
+          scoreRead(expected.length, skipped, first);
           const shown = expected.join(" ");
           let message = `${shown} ✓`;
           if (read.closesCycle) message = `${shown} · ${read.closesBuffer ? "Buffer reached" : "Cycle closed"}`;
@@ -226,21 +280,25 @@ function TraceExercise({ settings, mode, pieceType, containerRef, chainLength, o
       for (const target of allowSequence ? round.targets.slice(position) : [step]) {
         expected.push(target.letter);
         if (matchesTraceAnswer(value, expected)) {
-          advanceShort(expected.length, skipped);
+          advanceShort(expected.length, skipped, first);
           return;
         }
       }
     }
     // Log only a known sticker label, never arbitrary keyboard or clipboard input.
-    if (!revealed && !rejection) firstError.current = letters.find((letter) => normalize(letter) === normalize(value)) || null;
+    if (!revealed && !first.failed) {
+      first.failed = true;
+      if (!pasted) first.firstError = letters.find((letter) => normalize(letter) === normalize(value)) || null;
+    }
     rejectLetter(value);
     clearTyped();
   }
 
   function handleReveal() {
     if (revealed) {
-      checkAnswer(step.letter, false, true);
+      checkAnswer(step.letter, { skipped: true });
     } else {
+      firstResponse("reveal");
       clearTyped();
       rejectLetter(null);
       setRevealed(true);
