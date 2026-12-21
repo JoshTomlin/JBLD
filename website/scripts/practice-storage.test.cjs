@@ -617,6 +617,71 @@ test("session changes survive startup, retries and reopen without replacing othe
   }
 });
 
+test("compact session moves replay atomically across batches without rewriting recordings or comms", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "jbld-split-"));
+  let db = new PGlite(dir);
+  const storage = loadStorageModule(db);
+  const { applySessionChanges } = loadStorageModule(db, "utils/sessionChanges");
+  const solves = Array.from({ length: 1030 }, (_, i) => ({ id: "solve-" + i, date: i + 1, time_solve: 30 }));
+  Object.assign(solves[1], {
+    DNF: true, dnf_reason: "Wrong Memo", recordingContext: { startedAt: 2, parserVersion: "v2" },
+    comm_stats: [{ phase: "edge", alg: "R U" }], move_timeline: [{ notation: "R", time_offset: 0.5 }],
+  });
+  const original = { sessions: [{ id: "old", createdAt: 1, solves }], activeSessionId: "old" };
+  const split = {
+    sessions: [{ id: "a", createdAt: 2 }, { id: "b", createdAt: 3 }], activeSessionId: "b",
+    solves: [], deletedSolveIds: [], deletedSessionIds: [],
+    movedSolves: solves.slice(1).map(({ id }, i) => ({ id, sessionId: i % 2 ? "b" : "a" })),
+  };
+  try {
+    await storage.persistDatasetToDatabase(original);
+    const before = await storage.loadDatasetFromDatabase();
+    const overlay = applySessionChanges(before, [split, split]);
+    assert.equal(overlay.sessions[1].solves[0], before.sessions[0].solves[1]);
+    assert.deepEqual(overlay.sessions.map((session) => session.solves.length), [1, 515, 514]);
+    const summary = { sessions: [{ id: "old", solves: [], incomplete: true }] };
+    assert.equal(applySessionChanges(summary, [split]).sessions.flatMap((session) => session.solves).length, 0);
+
+    // Fail the last batch after earlier groups have already changed ownership.
+    const invalid = JSON.parse(JSON.stringify(split));
+    invalid.movedSolves[invalid.movedSolves.length - 1].sessionId = "absent";
+    await assert.rejects(storage.persistSessionChangesToDatabase([invalid]), { code: "23503" });
+    assert.deepEqual(await storage.loadDatasetFromDatabase(), before);
+
+    await db.exec(`
+      CREATE FUNCTION reject_rewrite() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'Unexpected recording rewrite'; END
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER protect_comms BEFORE DELETE OR UPDATE ON solve_comms
+        FOR EACH ROW EXECUTE FUNCTION reject_rewrite();
+      CREATE TRIGGER protect_solves BEFORE DELETE OR UPDATE OF result_json, move_timeline_json ON solves
+        FOR EACH ROW EXECUTE FUNCTION reject_rewrite();
+    `);
+    await storage.persistSessionChangesToDatabase([split]);
+    await storage.persistSessionChangesToDatabase([split]);
+    await db.close();
+    db = new PGlite(dir);
+    const restoredStorage = loadStorageModule(db);
+    const reopened = await restoredStorage.loadDatasetFromDatabase();
+    assert.equal(reopened.activeSessionId, "b");
+    assert.deepEqual(reopened.sessions.map((session) => session.solves), overlay.sessions.map((session) => session.solves));
+    assert.equal((await db.query("SELECT solve_id FROM solve_comms")).rows[0].solve_id, "solve-1");
+
+    // Removing an emptied source must not cascade to its last moved solve.
+    const finish = {
+      sessions: [], solves: [], deletedSolveIds: [], deletedSessionIds: ["old"],
+      movedSolves: [{ id: "solve-0", sessionId: "a" }],
+    };
+    const merged = applySessionChanges(reopened, [finish]);
+    assert.deepEqual(merged.sessions.map((session) => session.solves.length), [516, 514]);
+    await restoredStorage.persistSessionChangesToDatabase([finish]);
+    assert.deepEqual(await restoredStorage.loadDatasetFromDatabase(), merged);
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("v4 personal library survives restore, reopen, seed updates and pinning without rewriting edits", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "jbld-library-test-"));
   let db = new PGlite(dir);

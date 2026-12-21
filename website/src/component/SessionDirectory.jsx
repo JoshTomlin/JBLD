@@ -72,6 +72,7 @@ export default function SessionDirectory({
     return (
       <div key={session.id} className="session_directory_row">
         <button type="button" className="session_choice" aria-current={active ? "true" : undefined}
+          disabled={session.archived && !onEdit}
           onClick={() => session.archived ? onEdit(session.id, { archived: false }) : onActivate(session.id)}>
           <span>
             <span className="session_identity">
@@ -81,10 +82,10 @@ export default function SessionDirectory({
             <small>{count} {count === 1 ? "solve" : "solves"}{summary.latest ? ` · Latest ${formatResult(summary.latest)}` : ""}</small>
             {labels.length > 0 && <small className="session_tags">{labels.join(" · ")}</small>}
           </span>
-          {(session.archived || active) && <span className="session_choice_status">{session.archived ? "Unarchive" : "Active"}</span>}
+          {(session.archived || active) && <span className="session_choice_status">{session.archived ? (onEdit ? "Unarchive" : "Archived") : "Active"}</span>}
         </button>
-        <button type="button" className="session_edit" aria-label={`Edit session ${session.name}`}
-          aria-haspopup="dialog" onClick={() => setEditing(session)}>Edit</button>
+        {onEdit && <button type="button" className="session_edit" aria-label={`Edit session ${session.name}`}
+          aria-haspopup="dialog" onClick={() => setEditing(session)}>Edit</button>}
       </div>
     );
   };

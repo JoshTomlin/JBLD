@@ -52,3 +52,69 @@ export function allSessionSolves(sessions) {
   }
   return histories.get(sessions);
 }
+
+// Before dated sessions, every attempt stayed in "Session N" until the
+// user started another one. Keep custom names and manual boundaries intact.
+// A session loses its numbered name on conversion, so reopening or changing
+// the timeout later cannot split it again.
+export function dateNumberedSessions(dataset, minutes) {
+  const { sessions, activeSessionId } = dataset;
+  const existing = sessions.filter((session) => !/^Session \d+$/i.test(session.name));
+  if (existing.length === sessions.length) return { dataset };
+
+  const ids = new Set(sessions.map((session) => String(session.id)));
+  const orderedSessions = [];
+  const groups = [];
+  const movedSolves = [];
+  const startOf = (row) => timestampMillis(row.recordingContext?.startedAt) ?? timestampMillis(row.date);
+  for (const session of sessions) {
+    if (!/^Session \d+$/i.test(session.name)) {
+      orderedSessions.push(session);
+      continue;
+    }
+    const { solves, solveCount, incomplete, latestSolveDate, latestSolveFinish, ...meta } = session;
+    const ordered = [...solves].sort((a, b) => (startOf(a) ?? 0) - (startOf(b) ?? 0));
+    const parts = [[]];
+    for (const solve of ordered) {
+      const start = startOf(solve);
+      if (start !== null && needsNewSession({ solves: parts[parts.length - 1] }, start, minutes)) {
+        parts.push([]);
+      }
+      parts[parts.length - 1].push(solve);
+    }
+    for (const [index, rows] of parts.entries()) {
+      const first = rows.find((row) => startOf(row) !== null);
+      const createdAt = first ? startOf(first) : timestampMillis(latestSolveDate) ?? timestampMillis(meta.createdAt);
+      if (createdAt === null) {
+        orderedSessions.push(session);
+        continue;
+      }
+      // Keep the original ID with the latest block, including any timer
+      // already running. Derive older IDs reproducibly for backup validation.
+      let id = session.id;
+      if (index < parts.length - 1) {
+        const base = String(id) + "-at-" + createdAt;
+        id = base;
+        let suffix = 2;
+        while (ids.has(id)) id = base + "-" + suffix++;
+        ids.add(id);
+        for (const row of rows) movedSolves.push({ id: String(row.id), sessionId: id });
+      }
+      const group = { ...meta, id, createdAt, solves: rows };
+      orderedSessions.push(group);
+      groups.push(group);
+    }
+  }
+  if (!groups.length) return { dataset };
+
+  groups.sort((a, b) => a.createdAt - b.createdAt);
+  for (const group of groups) {
+    group.name = sessionName(existing, group.createdAt);
+    existing.push(group);
+  }
+  const change = {
+    sessions: groups.map(({ solves, ...meta }) => meta), movedSolves,
+    solves: [], deletedSessionIds: [], deletedSolveIds: [],
+  };
+  return { dataset: { sessions: orderedSessions, activeSessionId }, change };
+}

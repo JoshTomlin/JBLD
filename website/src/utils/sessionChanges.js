@@ -41,13 +41,19 @@ export function applySessionChanges(dataset, pending) {
     for (const solve of session.solves) solves.set(String(solve.id), { sessionId: String(session.id), solve });
   }
   for (const change of pending) {
+    for (const id of change.deletedSolveIds) solves.delete(id);
+    for (const session of change.sessions) sessions.set(String(session.id), { ...session, solves: [] });
+    for (const item of change.solves) solves.set(String(item.solve.id), item);
+    for (const { id, sessionId } of change.movedSolves || []) {
+      // A recovery preview can omit recordings. Never synthesize a solve
+      // from an ID or mutate an earlier journal entry during replay.
+      const item = solves.get(id);
+      if (item && sessions.has(sessionId)) solves.set(id, { sessionId, solve: item.solve });
+    }
     for (const id of change.deletedSessionIds) {
       sessions.delete(id);
       for (const [key, item] of solves) if (item.sessionId === id) solves.delete(key);
     }
-    for (const id of change.deletedSolveIds) solves.delete(id);
-    for (const session of change.sessions) sessions.set(String(session.id), { ...session, solves: [] });
-    for (const item of change.solves) solves.set(String(item.solve.id), item);
     if (change.activeSessionId !== undefined) activeSessionId = change.activeSessionId;
   }
   for (const { sessionId, solve } of solves.values()) {

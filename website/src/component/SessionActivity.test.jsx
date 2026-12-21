@@ -81,14 +81,25 @@ it("keeps the chosen day and session ranks through sorting, filtering and result
   expect(order(view)).toBe("edcba");
 });
 
-it("shows the clock range for a single day and leaves gap filtering in practice", () => {
+it("shows single-day solves directly below the header, including filtered results", () => {
   const rows = solves.slice(2);
   const view = render(history(rows));
-  fireEvent.click(view.getByRole("button", { name: /08:00–10:10/ }));
-  expect(view.getByText("Memo avg")).toBeTruthy();
-  fireEvent.click(view.getByRole("button", { name: "Hide stats" }));
-  view.rerender(history(rows, { filterable: false, onGap: jest.fn() }));
+  expect(order(view)).toBe("edc");
+  expect(view.queryByText("08:00–10:10")).toBeNull();
+  expect(view.queryByLabelText("1/3 successful")).toBeNull();
+  expect(view.getAllByRole("button")).toHaveLength(1);
+  filter(view, "Fastest", "DNFs only");
+  expect(order(view)).toBe("ce");
+  expect(view.getByText("c").getAttribute("data-date")).toBe("false");
+  expect(view.getByText("2 of 3 solves")).toBeTruthy();
+  expect(view.queryByRole("region")).toBeNull();
+});
+
+it("keeps practice time ranges and gap grouping", () => {
+  const view = render(history(solves.slice(2), { filterable: false, onGap: jest.fn() }));
   expect(view.queryByRole("button", { name: "Sort and filter history" })).toBeNull();
   expect(view.getByRole("combobox").value).toBe("60");
   expect(view.getAllByRole("region")).toHaveLength(2);
+  fireEvent.click(view.getByRole("button", { name: /08:00–08:10/ }));
+  expect(view.getByText("Memo avg")).toBeTruthy();
 });

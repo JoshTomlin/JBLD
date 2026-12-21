@@ -90,3 +90,8 @@ node website/scripts/inspect-recovery.cjs "$CAPTURE" --extract "$JBLD_HOME/rows.
 ```
 
 Compare the dates and counts before choosing a full backup. **Restore backup** rejects raw recovery files. When the session table is empty and only a summary survived, restore checks the known sessions and solves, asks for confirmation, restores just session history and replays queued edits. Practice history, the library, memo reviews, drills and settings come from the device. Normal full restores still replace the sections in the selected file.
+
+
+If the phone has only a count and a last timestamp for missing older records, start with the most complete export you have. Save a fresh recovery file and check Downloads before selecting **Restore backup**. JBLD can offer to resume with fewer records when the export matches this device, every populated session has older recordings, and all known solve IDs are accounted for. The confirmation shows the gap and counts queued solves once. Cancel to keep looking for a more complete export. Accepting cannot reconstruct the missing turns.
+
+An old numbered session becomes one or more Sydney-dated sessions after its full data loads. During recovery those dates are a temporary view of the available solves. JBLD keeps the original summary and pending changes for the restore checks. After recovery, reopen JBLD, verify History and the library, then export a new backup. Keep the earlier copies too.

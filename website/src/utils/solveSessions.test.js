@@ -1,4 +1,4 @@
-import { allSessionSolves, firstSolveName, lastSessionFinish, needsNewSession, sessionMinutes, sessionName } from "./solveSessions";
+import { allSessionSolves, dateNumberedSessions, firstSolveName, lastSessionFinish, needsNewSession, sessionMinutes, sessionName } from "./solveSessions";
 
 const date = Date.parse("2026-12-20T12:58:00Z");
 const finish = date + 60000;
@@ -47,4 +47,43 @@ it("combines attempts by time even across archived sessions without changing the
   expect(allSessionSolves(sessions)).toBe(all);
   expect(all[0]).toBe(first);
   expect(sessions[1].solves).toEqual([first, third]);
+});
+
+it("turns old numbered history into stable dated sessions, retaining IDs, metadata, and selection", () => {
+  const first = { id: "1", date, time_solve: 60, DNF: true };
+  const next = { id: "2", date: date + 120000, time_solve: 40 };
+  const later = { id: "3", date: date + 2 * hour, time_solve: 30 };
+  const evening = { id: "4", date: date + 10 * hour };
+  const old = { id: "current", name: "Session 2", tags: ["test"], solves: [evening, first, later, next] };
+  const custom = { id: "custom", name: "Competition", solves: [{ id: "5", date }] };
+  const original = { sessions: [custom, old], activeSessionId: "current" };
+  const { dataset, change } = dateNumberedSessions(original);
+  expect(dataset.activeSessionId).toBe("current");
+  expect(dataset.sessions[0]).toBe(custom);
+  expect(dataset.sessions.slice(1)).toEqual([
+    expect.objectContaining({ name: "20 Dec 2026", solves: [first, next], tags: old.tags }),
+    expect.objectContaining({ name: "21 Dec 2026", solves: [later] }),
+    expect.objectContaining({ name: "21 Dec 2026 (2)", solves: [evening], id: old.id }),
+  ]);
+  expect(change.movedSolves.map((row) => row.id)).toEqual(["1", "2", "3"]);
+  expect(change.solves).toEqual([]);
+  expect(change.deletedSolveIds).toEqual([]);
+  expect(dateNumberedSessions(dataset).dataset).toBe(dataset);
+  expect(dateNumberedSessions(original).dataset).toEqual(dataset);
+  expect(old.solves).toEqual([evening, first, later, next]);
+  expect(dateNumberedSessions(original, 0).dataset.sessions[1].solves).toHaveLength(4);
+});
+
+it("keeps name suffixes unique, covers archived and empty defaults, and leaves unknown dates alone", () => {
+  const missing = { id: "none", name: "Session 9", solves: [{ id: "empty" }] };
+  const source = [
+    { id: "a", name: "Session 1", solves: [], createdAt: date },
+    { id: "b", name: "Session 2", archived: true, solves: [{ id: "s", date: date + 100 }] },
+    { id: "c", name: "20 Dec 2026", solves: [] },
+    missing,
+  ];
+  const { dataset } = dateNumberedSessions({ sessions: source, activeSessionId: "a" });
+  expect(dataset.sessions.find((s) => s.id === "a").name).toBe("20 Dec 2026 (2)");
+  expect(dataset.sessions.find((s) => s.id === "b")).toMatchObject({ archived: true, name: "20 Dec 2026 (3)" });
+  expect(dataset.sessions).toContain(missing);
 });

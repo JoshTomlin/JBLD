@@ -1031,8 +1031,7 @@ export async function persistSessionChangesToDatabase(changes) {
   const db = await getDatabase();
   await persistTransaction(db, async (tx) => {
     for (const change of changes) {
-      const { sessions, solves, deletedSessionIds, deletedSolveIds, activeSessionId } = change;
-      if (deletedSessionIds.length) await tx.query("DELETE FROM sessions WHERE id = ANY($1::text[])", [deletedSessionIds]);
+      const { sessions, solves, deletedSessionIds, deletedSolveIds, activeSessionId, movedSolves = [] } = change;
       if (deletedSolveIds.length) await tx.query("DELETE FROM solves WHERE id = ANY($1::text[])", [deletedSolveIds]);
       if (sessions.length || solves.length) {
         const solveRows = solves.map(({ sessionId, solve }) => buildSolveRow(solve, sessionId));
@@ -1042,6 +1041,17 @@ export async function persistSessionChangesToDatabase(changes) {
         await insertHistoryRows(tx, sessions.map((session) => buildSessionRow(session)), solveRows,
           solves.flatMap(({ solve }) => buildCommRows(solve)), true);
       }
+      // Splitting history changes ownership only. Keep the recordings and
+      // comm projections intact, even when replaying an already committed split.
+      for (let start = 0; start < movedSolves.length; start += 512) {
+        await tx.query(`
+          UPDATE solves SET session_id = moved."sessionId"
+          FROM json_to_recordset($1::json) AS moved(id text, "sessionId" text)
+          WHERE solves.id = moved.id AND solves.session_id <> moved."sessionId"
+        `, [JSON.stringify(movedSolves.slice(start, start + 512))]);
+      }
+      // Session deletes cascade, so move retained solves first.
+      if (deletedSessionIds.length) await tx.query("DELETE FROM sessions WHERE id = ANY($1::text[])", [deletedSessionIds]);
       if (deletedSessionIds.length || deletedSolveIds.length) {
         await tx.exec("DELETE FROM comm_cases WHERE NOT EXISTS (SELECT 1 FROM solve_comms WHERE case_id = comm_cases.id)");
       }

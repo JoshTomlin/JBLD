@@ -132,36 +132,34 @@ export function ActivityHistory({ solves, gap, onGap, renderSolve, format, empty
   const count = visible.reduce((total, section) => total + section.rows.length, 0);
   const singleDay = filterable && groups.length === 1 && groups[0].day;
   return (
-    <section className="history_screen view_panel">
-      <div>
-        <div className="history_header">
-          {title}
-          <div className="history_tools">
-            <div className="history_solve_count" aria-live="polite">
-              {count < solves.length || filter.result !== "all" ? count + " of " : ""}{totalLabel}
-            </div>
-            {filterable && <HistoryFilter value={filter} onChange={setFilter} />}
+    <section className="history_screen view_panel" data-single-day={Boolean(singleDay)}>
+      <div className="history_header">
+        {title}
+        <div className="history_tools">
+          <div className="history_solve_count" aria-live="polite">
+            {count < solves.length || filter.result !== "all" ? count + " of " : ""}{totalLabel}
           </div>
+          {filterable && <HistoryFilter value={filter} onChange={setFilter} />}
         </div>
       </div>
       <div className="history_list activity_history" key={[selected?.key, filter.order, filter.result].join("/")}>
         {!groups.length && <div className="empty_state_card"><div className="placeholder_text">{empty}</div></div>}
         {visible.map(({ group, rows }, index) => {
-          if (!group) return rows.map(solve => renderSolve(solve, true));
+          if (singleDay || !group) return rows.map(solve => renderSolve(solve, !group));
           const { stats } = historyView(group.solves);
-          const time = group.split || selected || singleDay ? clockRange(group) : "";
+          const time = group.split || selected ? clockRange(group) : "";
           return (
             <section className="activity_group" key={group.key} aria-label={[dayLabel(group), time].filter(Boolean).join(" ")}>
               <div className="activity_divider">
                 {selected ? (
                   <>
                     <span>{dayLabel(group)} <small>{time}</small></span>
-                    <button type="button" onClick={() => setFocus(null)}>{singleDay ? "Hide stats" : "All days"}</button>
+                    <button type="button" onClick={() => setFocus(null)}>All days</button>
                   </>
                 ) : (
                   <>
                     <button type="button" className="activity_focus" onClick={() => setFocus(period(group))}>
-                      <span>{singleDay ? time : dayLabel(group)} {!singleDay && time && <small>{time}</small>}</span>
+                      <span>{dayLabel(group)} {time && <small>{time}</small>}</span>
                       <small aria-label={stats.success + " successful"}>{stats.success}</small>
                     </button>
                     {!filterable && index === 0 && hasBreaks && <Grouping gap={gap} onGap={onGap} />}

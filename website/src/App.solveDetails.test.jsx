@@ -2105,14 +2105,14 @@ describe("practice history, backups and statistics", () => {
     move_timeline: [{ notation: "R", time_offset: 0.1 }],
   }));
 
-  const createApp = () => {
+  const createApp = ({ realStats = false } = {}) => {
     const app = new App();
     app.setState = (update, callback) => {
       app.state = { ...app.state, ...(typeof update === "function" ? update(app.state, app.props) : update) };
       if (callback) callback();
     };
     app.ensureBundledAlgLibraryLoaded = jest.fn(() => Promise.resolve());
-    app.initialStatsFromLocalstorage = jest.fn();
+    if (!realStats) app.initialStatsFromLocalstorage = jest.fn();
     app.refreshAlgLibrarySummary = jest.fn(() => Promise.resolve());
     app.syncSessionsWithCloud = jest.fn(() => Promise.resolve());
     app.probeRemoteParserAvailability = jest.fn();
@@ -2481,6 +2481,69 @@ describe("practice history, backups and statistics", () => {
     const short = { sessions: [{ id: "s", solves: makeSolves(3, false) }] };
     await expect(app.restoreBackupFile({ text: async () => JSON.stringify(short) })).rejects.toThrow(/Only 3 of 4/);
     expect(restoreBackupToDatabase).not.toHaveBeenCalled();
+  });
+
+  it("dates and splits queued history without modifying the recovery source, then commits the confirmed recovery once", async () => {
+    const live = createApp({ realStats: true });
+    const date = Date.parse("2026-03-07T01:00:00Z");
+    const older = makeSolves(3, false).map((solve, i) => ({ ...solve, date: date + i * 150000 }));
+    const preview = [{ id: "s", name: "Session 2", solves: [], incomplete: true, solveCount: 4, latestSolveDate: date + 1800000 }];
+    const fresh = makeSolves(5, false).map((solve, i) => ({ ...solve, id: "queued-" + i,
+      date: date + 86400000 + (i === 4 ? 7200000 : i * 150000) }));
+    const pending = [{ sessions: [{ id: "s", name: "Session 2" }], solves: fresh.map((solve) => ({ sessionId: "s", solve })),
+      deletedSessionIds: [], deletedSolveIds: [] }];
+    const history = { sessions: [{ id: "s", name: "Session 2", solves: older }], activeSessionId: "s" };
+    const file = (ID) => ({ text: async () => JSON.stringify({ ...history, version: 4, parseSettings: { ID } }) });
+    localStorage.sessions = JSON.stringify(preview);
+    localStorage.sessionChangesPending = JSON.stringify(pending);
+    bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(Object.assign(new Error("Missing"), {
+      code: "INCOMPLETE_SESSION_PREVIEW",
+    })).mockResolvedValueOnce(history);
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+    live.state.activeView = "history";
+    live.localPersistenceReady = live.bootstrapLocalPersistence();
+    await expect(live.localPersistenceReady).rejects.toThrow("Missing");
+    live.initialStatsFromLocalstorage();
+    const view = render(live.desktop_layout());
+    expect(view.getByText("8 Mar 2026 (2)")).toBeTruthy();
+    expect(view.getByText("1 Solve")).toBeTruthy();
+    live.activateSession(live.state.sessions[0].id);
+    view.rerender(live.desktop_layout());
+    expect(view.getByText("4 Solves")).toBeTruthy();
+    expect(view.container.querySelector(".activity_divider")).toBeNull();
+    expect(live.state.solves_stats).toEqual(fresh.slice(0, 4));
+    expect(JSON.parse(localStorage.sessions)).toEqual(preview);
+    expect(JSON.parse(localStorage.sessionChangesPending)).toEqual(pending);
+    expect(persistSessionChangesToDatabase).not.toHaveBeenCalled();
+    live.dismissConnectionNotice();
+    live.showHistoryOpenFailure("session", true);
+    expect(live.state.sessionStorageNotice).toBeNull();
+    live.showHistoryOpenFailure("session", false);
+    expect(live.state.sessionStorageNotice).toMatch(/couldn’t save/i);
+    const original = file(live.state.parse_settings.ID);
+    const confirm = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await expect(live.restoreBackupFile(original, undefined, true)).rejects.toThrow(/Save a recovery file first/);
+      live.recoveryCurrent = () => true;
+      await expect(live.restoreBackupFile(file("another-device"), undefined, true)).rejects.toThrow(/Only 3 of 4/);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(await live.restoreBackupFile(original, undefined, true)).toMatch(/cancelled/);
+      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1 older solve.*8 available solves/s));
+      expect(restoreBackupToDatabase).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.sessionChangesPending)).toEqual(pending);
+      expect(await live.restoreBackupFile(original, undefined, true)).toMatch(/8 solves recovered/);
+      expect(restoreBackupToDatabase).toHaveBeenCalledWith({ ...history, onlyIfNoSessions: true }, expect.any(Function));
+      expect(live.ensureSessionStorage().sessions.map((session) => session.solves)).toEqual([older, fresh.slice(0, 4), fresh.slice(4)]);
+      expect(live.ensureSessionStorage().activeSession.id).toBe("s");
+      const writes = persistSessionChangesToDatabase.mock.calls[0][0];
+      expect(writes[0]).toEqual(pending[0]);
+      expect(writes[1].movedSolves).toHaveLength(7);
+      expect(writes[1].solves).toEqual([]);
+      expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+      expect(live.historyOpenFailed).toBeNull();
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it("requires confirmation to recover a missing database and replays queued edits over the restored history", async () => {

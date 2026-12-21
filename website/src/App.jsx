@@ -14,7 +14,7 @@ import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
 import SessionDirectory from "./component/SessionDirectory";
 import SolveStats from "./component/SolveStats";
-import { allSessionSolves, firstSolveName, lastSessionFinish, needsNewSession, sessionMinutes, sessionName } from "./utils/solveSessions";
+import { allSessionSolves, dateNumberedSessions, firstSolveName, lastSessionFinish, needsNewSession, sessionMinutes, sessionName } from "./utils/solveSessions";
 import { ActivityHistory } from "./component/SessionActivity";
 import CommLookup from "./component/CommLookup";
 import CubeAction from "./component/CubeAction";
@@ -707,55 +707,85 @@ class App extends React.Component {
     if (this.state.activeView === "alg-library") await this.refreshAlgLibraryEntries();
     return `Library restored. ${entries.length} ${entries.length === 1 ? "entry" : "entries"}.`;
   };
+  recoveryGaps = (original, dataset) => {
+    const byId = new Map(dataset.sessions.map((session) => [String(session.id), session.solves]));
+    const gaps = [];
+    for (const session of original.sessions) {
+      const expected = Math.max(Number(session.solveCount) || 0, session.solves.length);
+      if (!expected) continue;
+      const rows = byId.get(String(session.id)) || [];
+      const latest = session.latestSolveDate ? serverTimestamp(session.latestSolveDate) : null;
+      let covered = 0;
+      let hasLatest = !Number.isFinite(latest);
+      const ids = new Set();
+      for (const solve of rows) {
+        ids.add(String(solve.id));
+        const date = solve.date ?? solve.recorded_at ?? solve.updatedAt;
+        const time = date == null ? NaN : serverTimestamp(date);
+        // Recent queued attempts must never count towards missing older rows.
+        if (!Number.isFinite(latest) || time <= latest) covered++;
+        if (time === latest) hasLatest = true;
+      }
+      const missingId = session.solves.some((solve) => solve.id != null && !ids.has(String(solve.id)));
+      if (covered >= expected && hasLatest && !missingId) continue;
+      const message = covered < expected
+        ? `Only ${covered} of ${expected} solves found for ${session.name}. Choose a more complete backup.`
+        : `This backup is missing known solves from ${session.name}. Choose a more complete backup.`;
+      gaps.push({ message, expected, covered, latest,
+        summaryOnly: session.incomplete === true && !missingId && !hasLatest && covered > 0 && covered < expected });
+    }
+    return gaps;
+  };
+
   restoreBackupFile = async (file, onProgress = () => {}, preview = false) => {
     this.checkAttemptFinished();
     const imported = await readSolveBackup(file);
     const recover = Boolean(this.historyOpenFailed?.missing);
-    const { sessions, activeSessionId } = imported;
+    const minutes = imported.parseSettings?.SESSION_IDLE_MINUTES ?? this.state.parse_settings.SESSION_IDLE_MINUTES;
+    let partial = null;
+    let history = imported;
     if (recover) {
-      // New attempts must not hide a gap in older history. Check every
-      // session independently, including archived sessions.
       const original = this.historySource?.legacyDataset || this.ensureSessionStorage();
-      const missingHistory = (dataset) => {
-        const byId = new Map(dataset.sessions.map((session) => [String(session.id), session.solves]));
-        for (const session of original.sessions) {
-          const expected = Math.max(Number(session.solveCount) || 0, session.solves.length);
-          if (!expected) continue;
-          const rows = byId.get(String(session.id)) || [];
-          const latest = session.latestSolveDate ? serverTimestamp(session.latestSolveDate) : null;
-          let covered = rows.length;
-          let hasLatest = true;
-          if (Number.isFinite(latest)) {
-            covered = 0;
-            hasLatest = false;
-            for (const solve of rows) {
-              const date = solve.date ?? solve.recorded_at ?? solve.updatedAt;
-              const time = date == null ? NaN : serverTimestamp(date);
-              if (time <= latest) covered++;
-              if (time === latest) hasLatest = true;
-            }
-          }
-          if (covered < expected) {
-            return `Only ${covered} of ${expected} solves found for ${session.name}. Choose a more complete backup.`;
-          }
-          const ids = session.solves.length && new Set(rows.map((solve) => String(solve.id)));
-          if (!hasLatest || session.solves.some((solve) => solve.id != null && !ids.has(String(solve.id)))) {
-            return `This backup is missing known solves from ${session.name}. Choose a more complete backup.`;
+      // Check the exact session IDs first. A pre-conversion backup can also
+      // cover a dated preview after applying the same deterministic split.
+      const compare = (candidate) => {
+        const merged = applySessionChanges(candidate, this.pendingSessionWrites);
+        const gaps = this.recoveryGaps(original, candidate);
+        return { merged, gaps: gaps.length ? this.recoveryGaps(original, merged) : gaps };
+      };
+      const first = compare(imported);
+      let gaps = first.gaps;
+      if (gaps.length) {
+        const dated = dateNumberedSessions(imported, minutes);
+        if (dated.change) {
+          const converted = compare(dated.dataset);
+          if (!converted.gaps.length) {
+            history = dated.dataset;
+            gaps = [];
           }
         }
-        return null;
-      };
-      // Older versions cached the preview before flushing queued edits.
-      // Simulate the same replay, including moves, deletions and duplicates.
-      let missing = missingHistory(imported);
-      if (missing && this.pendingSessionWrites.length) {
-        missing = missingHistory(applySessionChanges(imported, this.pendingSessionWrites));
       }
-      if (missing) throw new Error(missing);
+      if (gaps.length) {
+        // A compact preview can remember a final time after the recording
+        // itself has gone. Only offer a partial recovery for the same device,
+        // after saving a fresh copy, with no missing known row or session.
+        const sameDevice = !imported.legacyBundle && imported.parseSettings?.ID &&
+          imported.parseSettings.ID === this.state.parse_settings.ID;
+        const issue = gaps[0];
+        if (!preview || !sameDevice || gaps.some((gap) => !gap.summaryOnly)) throw new Error(issue.message);
+        if (!this.recoveryCurrent?.()) {
+          throw new Error(issue.message + " Save a recovery file first, then select this backup again to keep the available solves.");
+        }
+        const missing = gaps.reduce((sum, gap) => sum + gap.expected - gap.covered, 0);
+        partial = { missing, latest: issue.latest, count: this.countSessionSolves(first.merged.sessions) };
+      }
+    } else {
+      history = dateNumberedSessions(imported, minutes).dataset;
     }
     // A missing session table says nothing about the other stores on this
     // device. Limit both the SQL transaction and the browser writes below.
-    const backup = recover ? { sessions, activeSessionId, onlyIfNoSessions: true } : imported;
+    const { sessions, activeSessionId } = history;
+    const backup = recover ? { sessions, activeSessionId, onlyIfNoSessions: true } : { ...imported, sessions, activeSessionId };
     const { practiceSolves, algLibraryEntries = [], parseSettings, drill } = backup;
     const count = this.countSessionSolves(sessions);
     const summary = [`${count} ${count === 1 ? "solve" : "solves"}`];
@@ -764,9 +794,19 @@ class App extends React.Component {
     }
     if (drill) summary.push(`${drill.attempts.length} drill attempts${drill.progress ? " and a paused review" : ""}`);
     if (algLibraryEntries.length) summary.push(`${algLibraryEntries.length} ${algLibraryEntries.length === 1 ? "algorithm" : "algorithms"}`);
-    const action = recover
+    let action = recover
       ? `Restore session history only (${summary[0]})? Queued changes will be replayed.\nPractice, library, drills and settings stay on this device.`
       : `Replace session history with ${sessions.length} sessions?\n${summary.join(" · ")}\nOnly sections included in the backup will be restored.`;
+    if (partial) {
+      const date = formatSydneyDateTime(partial.latest, { includeYear: true });
+      const gap = partial.missing === 1 ? `1 older solve is missing from ${date}.`
+        : `${partial.missing} older solves are missing, including ${date}.`;
+      action = [
+        gap,
+        `Restore ${partial.count} available solves including queued changes and resume saving? Your library, practice, drills and settings stay on this device.`,
+        "Continue only if your recovery file is in Downloads. Cancel to look for a more complete backup.",
+      ].join("\n\n");
+    }
     if ((preview || recover) && !window.confirm(action)) {
       return "Restore cancelled.";
     }
@@ -777,6 +817,7 @@ class App extends React.Component {
     await waitForBackupStorage(Promise.all([...this.remoteParses]));
     await waitForBackupStorage(this.localDatabaseWritePromise);
     this.checkAttemptFinished();
+    if (partial && !this.recoveryCurrent?.()) throw new Error("Data changed. Save a new recovery file before restoring.");
     if (!recover && (this.pendingSessionWrites.length || this.practiceRecovery)) {
       throw new Error("Waiting for changes to save. Try restoring again shortly.");
     }
@@ -836,6 +877,8 @@ class App extends React.Component {
       }
       this.syncSessionsWithCloud(this.sessionStorageCache.activeSessionId).catch((error) => console.warn("Cloud sync after restore failed", error));
     });
+    if (recover && this.pendingSessionWrites.length) return "Imported the backup. Keep JBLD open while queued solves finish saving.";
+    if (partial) return `${partial.count} solves recovered. ${partial.missing} older ${partial.missing === 1 ? "solve is" : "solves are"} still missing. Keep your recovery file.`;
     if (recover) return `Session history restored. ${summary[0]} from the backup.`;
     const warning = !attemptsSaved || !progressSaved || !settingsSaved || !preferencesSaved || !reviewsSaved
       ? " Some settings or drills could not be saved to this device. Keep your backup." : "";
@@ -908,7 +951,12 @@ class App extends React.Component {
     }
   };
   dismissConnectionNotice = () => {
-    if (this.state.sessionStorageNotice) this.setState({ sessionStorageNotice: null });
+    if (this.state.sessionStorageNotice) {
+      if (this.historyOpenFailed?.missing && this.state.sessionStorageNotice === this.historyOpenFailed.message) {
+        this.dismissedMissingHistory = true;
+      }
+      this.setState({ sessionStorageNotice: null });
+    }
     else if (this.state.practiceStorageNotice) this.setState({ practiceStorageNotice: null });
     else if (this.state.libraryStorageNotice) this.setState({ libraryStorageNotice: null });
     else this.setState({ connectionNotice: null });
@@ -1152,6 +1200,9 @@ class App extends React.Component {
     if (!staged && this.storageActive) {
       this.saveTimers[kind] = setTimeout(() => this.stageHistoryChange(kind), 5000);
     }
+    // Dismissing an unchanged warning lasts for this visit. A real failure
+    // to save the recovery journal must always be surfaced.
+    if (staged && this.historyOpenFailed.missing && this.dismissedMissingHistory) return;
     this.setState({ [kind + "StorageNotice"]: staged
       ? this.historyOpenFailed.message
       : "Couldn’t save " + kind + " changes. Keep JBLD open while it retries." });
@@ -1207,7 +1258,15 @@ class App extends React.Component {
       const stored = await this.openHistory("session", () => bootstrapLegacyStorageIntoDatabase({
         sessions: legacyDataset.sessions, activeSessionId: legacyDataset.activeSessionId,
       }));
-      const dataset = applySessionChanges(stored, this.pendingSessionWrites);
+      const full = applySessionChanges(stored, this.pendingSessionWrites);
+      const { dataset, change } = dateNumberedSessions(full, this.state.parse_settings.SESSION_IDLE_MINUTES);
+      if (change) {
+        // Queue only owner IDs and session metadata after every pending solve.
+        // Retain the old preview until the database transaction is durable.
+        this.pendingSessionWrites = [...this.pendingSessionWrites, change];
+        this.stageHistoryChange("session");
+      }
+      this.previewSessionId = null;
       this.sessionStorageHydrated = true;
       this.persistSessionStorage(dataset.sessions, dataset.activeSessionId, { skipDatabaseMirror: true });
       if (this.pendingSessionWrites.length) await this.flushPendingSessionWrites();
@@ -1250,6 +1309,7 @@ class App extends React.Component {
       await bootstrapFallbackAlgLibrary();
     });
     this.historyOpenFailed = null;
+    this.dismissedMissingHistory = false;
     delete this.retryDelays.reopen;
     if (this.state.libraryStorageNotice) this.setState({ libraryStorageNotice: null });
     await this.refreshAlgLibrarySummary();
@@ -2540,6 +2600,12 @@ class App extends React.Component {
   setActivityGap = (activityGap) => this.setState({ activityGap });
 
   activateSession = (sessionId) => {
+    if (this.historyOpenFailed?.missing) {
+      // A preview selection is temporary. No synthetic ID enters the journal.
+      this.previewSessionId = sessionId;
+      this.setState({ historySessionMenuOpen: false, statsScope: "session" }, this.initialStatsFromLocalstorage);
+      return;
+    }
     const { sessions } = this.ensureSessionStorage();
     const activeSession = this.getActiveSessionFromList(sessions, sessionId);
 
@@ -2570,7 +2636,8 @@ class App extends React.Component {
   };
 
   startNewSession = async () => {
-    const name = sessionName(this.ensureSessionStorage().sessions, Date.now());
+    this.previewSessionId = null;
+    const name = sessionName(this.state.sessions.length ? this.state.sessions : this.ensureSessionStorage().sessions, Date.now());
     this.setState({ historySessionMenuOpen: false });
     let created;
     try {
@@ -4353,7 +4420,7 @@ class App extends React.Component {
 
     let owner = target;
     if (split) {
-      const name = sessionName(sessions, start);
+      const name = sessionName(this.historyOpenFailed?.missing ? this.state.sessions : sessions, start);
       owner = serverSession && setting.SESSION_ID === serverSession.id && !sessions.some((s) => s.id === serverSession.id)
         ? { ...serverSession, name } : this.buildSessionRecord(name, [], start);
     }
@@ -4367,7 +4434,10 @@ class App extends React.Component {
     // Commit the new session, first attempt and selection in one database change.
     // Respect an explicit session switch made while a parser was running.
     const selected = activeSessionId === target.id ? owner.id : activeSessionId;
-    if (split && selected === owner.id) this.lastSessionSplit = { from: target.id, to: owner.id };
+    if (split && selected === owner.id) {
+      this.lastSessionSplit = { from: target.id, to: owner.id };
+      this.previewSessionId = null;
+    }
     this.persistSessionStorage(next, selected);
     this.setState({ sessions: next, activeSessionId: selected }, this.initialStatsFromLocalstorage);
   };
@@ -6926,10 +6996,17 @@ class App extends React.Component {
   calc_best_average_after_delete = () => this.initialAverages();
 
   initialStatsFromLocalstorage = () => {
-    const { sessions, activeSessionId, activeSession } = this.ensureSessionStorage();
-    const solve_stats = activeSession && Array.isArray(activeSession.solves) ? activeSession.solves : [];
+    const stored = this.ensureSessionStorage();
+    // Show the same dated groups for available attempts in recovery mode,
+    // without modifying the summary, journal or the empty database.
+    const preview = this.historyOpenFailed?.missing;
+    const { sessions, activeSessionId } = preview
+      ? dateNumberedSessions(stored, this.state.parse_settings.SESSION_IDLE_MINUTES).dataset : stored;
+    const activeSession = this.getActiveSessionFromList(sessions,
+      preview ? this.previewSessionId ?? activeSessionId : activeSessionId);
+    const solve_stats = activeSession?.solves || [];
     this.initialAverages(solve_stats);
-    this.setState({ sessions, activeSessionId, solves_stats: solve_stats });
+    this.setState({ sessions, activeSessionId: activeSession?.id ?? activeSessionId, solves_stats: solve_stats });
   };
   addSolveToLocalStorage = (data, setting, parseError = null) => {
     const solveStats = this.buildSolveRecord(data, setting, parseError);
@@ -7723,8 +7800,7 @@ class App extends React.Component {
       : memoAuditFilteredRows;
     const sessionCount = recentSolves.length;
     const incompleteHistory = this.historyOpenFailed?.missing;
-    const solveCountLabel = incompleteHistory ? `${sessionCount} available`
-      : `${sessionCount} ${sessionCount === 1 ? "solve" : "solves"}`;
+    const solveCountLabel = `${sessionCount} ${sessionCount === 1 ? "Solve" : "Solves"}`;
     const troubleSolves = (this.state.activeView === "study" ? recentSolves : [])
       .filter(({ time_solve }) => readMeasurement(time_solve) > 0)
       .sort((a, b) => Number(b.time_solve) - Number(a.time_solve))
@@ -9161,6 +9237,9 @@ class App extends React.Component {
               {(saveNotice || this.state.connectionNotice) && !this.state.showSettings && (
                 <div className="connection_notice" role="status">
                   <span>{saveNotice || this.state.connectionNotice}</span>
+                  {saveNotice && this.historyOpenFailed?.missing && (
+                    <button type="button" className="text_action" onClick={() => this.setState({ showBackupMenu: true })}>Backup</button>
+                  )}
                   {saveNotice && this.historyOpenFailed && !this.historyOpenFailed.missing && (
                     <button type="button" className="text_action" onClick={this.retryHistory}>Retry</button>
                   )}
@@ -9324,7 +9403,7 @@ class App extends React.Component {
           <Dialog title="Sessions" className="session_picker" onClose={() => this.setState({ historySessionMenuOpen: false })}>
             <SessionDirectory sessions={sessions} activeId={this.state.activeSessionId}
               getSummary={this.getSessionSummary} formatResult={this.formatSolveResultLabel}
-              onActivate={this.activateSession} onEdit={this.editSession} onNew={this.startNewSession}
+              onActivate={this.activateSession} onEdit={incompleteHistory ? null : this.editSession} onNew={this.startNewSession}
               minutes={sessionMinutes(this.state.parse_settings.SESSION_IDLE_MINUTES)}
               onMinutes={(minutes) => this.handle_export_setting({ SESSION_IDLE_MINUTES: minutes })} />
           </Dialog>
@@ -9397,7 +9476,9 @@ class App extends React.Component {
             <div className="backup_status" role="status">
               {this.state.backupMessage}
               {this.historyOpenFailed && !this.state.backupBusy && (
-                <div>{this.historyOpenFailed.message} · {this.historyOpenFailed.stage} · {APP_LAST_UPDATED_LABEL}</div>
+                this.historyOpenFailed.missing
+                  ? <div>Save a recovery file, then restore your latest JBLD backup JSON. Queued solves will be included.</div>
+                  : <div>{this.historyOpenFailed.message} · {this.historyOpenFailed.stage} · {APP_LAST_UPDATED_LABEL}</div>
               )}
             </div>
           </Dialog>
