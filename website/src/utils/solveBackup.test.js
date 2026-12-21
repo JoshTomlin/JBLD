@@ -23,6 +23,7 @@ it("keeps absent sections distinct from deliberately empty ones", async () => {
 });
 
 it("rejects repeated IDs, missing rows and invalid cursors before restore", async () => {
+  await expect(read({ format: "jbld-recovery-v1" })).rejects.toThrow(/offline inspection/);
   await expect(read({ sessions: [...sessions, sessions[0]] })).rejects.toThrow(/ID/);
   await expect(read({ sessions: [...sessions, { id: "extra", solves: [{ id: "one" }] }] })).rejects.toThrow(/ID/);
   await expect(read({ sessions: [{ ...sessions[0], solveCount: 123 }] })).rejects.toThrow(/summary/);

@@ -66,6 +66,9 @@ export async function readSolveBackup(file) {
   } catch (_error) {
     throw new Error("This file is not a valid JBLD JSON backup.");
   }
+  if (backup?.format === "jbld-recovery-v1") {
+    throw new Error("Keep this recovery file for offline inspection. Restore requires a full JBLD backup.");
+  }
   if (!Array.isArray(backup?.sessions) || !backup.sessions.length) {
     throw new Error("Backup file does not contain any sessions.");
   }

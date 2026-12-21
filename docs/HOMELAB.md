@@ -75,3 +75,18 @@ node website/scripts/verify-phone-backup.cjs "$JBLD_HOME/recovered.json"
 ```
 
 Copy the verified JSON to the target device. Export the current state separately before using **Backup → Restore backup**. Restoring replaces session history. A phone-library-only setup is sufficient if you just want algorithms and words on a new device.
+
+### When only a session summary opens
+
+Keep the original browser profile and any existing backups. Leave JBLD idle, avoid resetting or reinstalling, and use **Backup → Save recovery file**. If the installed build cannot start or export, open the site's `recovery.html` page in the same browser and profile. Choose **Prepare copy → Save recovery file**. Check Downloads before closing anything.
+
+The private recovery file contains JBLD browser records and a read-only copy of the available database files. It can contain deleted rows and pairing credentials. Keep it off public file shares and out of Git. No automatic upload takes place. A copy cannot include changes held only in another window's memory. A warning about missing files means the copy is partial.
+
+Inspect only a trusted personal capture on a private machine with the website dependencies installed. The inspector opens a disposable in-memory database and prints counts. The optional extraction creates a new private file of selected database rows. Keep the original capture for the separate browser records and queues.
+
+```bash
+node website/scripts/inspect-recovery.cjs "$CAPTURE"
+node website/scripts/inspect-recovery.cjs "$CAPTURE" --extract "$JBLD_HOME/rows.json"
+```
+
+Compare the dates and counts before choosing a full backup. **Restore backup** rejects raw recovery files. When the session table is empty and only a summary survived, restore checks the known sessions and solves, asks for confirmation, restores just session history and replays queued edits. Practice history, the library, memo reviews, drills and settings come from the device. Normal full restores still replace the sections in the selected file.

@@ -3,5 +3,6 @@
 /homelab/incoming/
 /homelab/snapshots/
 jbld-backup*.json
+jbld-recovery*.json
 *.json.gz
 /docker_images

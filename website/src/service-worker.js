@@ -23,7 +23,8 @@ clientsClaim();
 precacheAndRoute(self.__WB_MANIFEST || []);
 
 registerRoute(
-  ({ request }) => request.mode === "navigate",
+  // Keep even a cache-busted recovery link independent of React and SQL.
+  ({ request, url }) => request.mode === "navigate" && !url.pathname.endsWith("/recovery.html"),
   createHandlerBoundToURL(`${process.env.PUBLIC_URL}/index.html`)
 );
 

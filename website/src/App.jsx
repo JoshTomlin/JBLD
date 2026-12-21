@@ -29,6 +29,7 @@ import { getDrillTargetGroups, filterDrillTargets } from "./utils/drillTargets";
 import { DEFAULT_LETTER_PAIRS } from "./utils/letterScheme";
 import { getAppUpdate } from "./serviceWorkerRegistration";
 import { createBackupBlob, waitForBackupStorage } from "./utils/backupExport";
+import { createRecoveryArchive } from "./utils/recoveryArchive";
 import "./menu.css";
 import { MEMO_REVIEW_KEY, normalizeMemoReviews, readMemoReviews, writeMemoReviews } from "./utils/memoDrill";
 import { LIBRARY_PREFERENCES_KEY, normalizeLibraryPreferences, normalizeLibraryFilters, readLibraryPreferences, writeLibraryPreferences, sameLibraryFilters } from "./utils/libraryPreferences";
@@ -657,9 +658,24 @@ class App extends React.Component {
   };
 
   downloadLocalBackup = () => this.runBackupOperation("Preparing backup…", async (onProgress) => {
+    if (this.historyOpenFailed) return this.exportRecoveryFile(onProgress);
     await this.exportSolveBackup({ closeMenu: false, showNotice: false, onProgress });
     return "Backup exported.";
   });
+
+  exportRecoveryFile = async (onProgress) => {
+    this.recoveryCurrent = null;
+    const sessions = this.pendingSessionWrites;
+    const practice = this.practiceRecovery;
+    const { blob, name, warnings, stillCurrent } = await createRecoveryArchive(onProgress, {
+      sessionChangesPending: sessions.length ? sessions : null,
+      practiceSolvesPending: practice,
+    });
+    this.downloadBlobFile(blob, name);
+    if (warnings.length) return "Partial recovery file. " + warnings.join(" ");
+    this.recoveryCurrent = () => this.pendingSessionWrites === sessions && this.practiceRecovery === practice && stillCurrent();
+    return "Check Downloads for your private recovery file. Keep it for offline inspection.";
+  };
 
   importSolveBackup = (event, preview = false) => {
     const input = event.target;
@@ -688,23 +704,65 @@ class App extends React.Component {
   };
   restoreBackupFile = async (file, onProgress = () => {}, preview = false) => {
     this.checkAttemptFinished();
-    const backup = await readSolveBackup(file);
-    const { sessions, activeSessionId, practiceSolves, algLibraryEntries, parseSettings, drill } = backup;
+    const imported = await readSolveBackup(file);
+    const recover = Boolean(this.historyOpenFailed?.missing);
+    const { sessions, activeSessionId } = imported;
+    if (recover) {
+      // New attempts must not hide a gap in older history. Check every
+      // session independently, including archived sessions.
+      const original = this.historySource?.legacyDataset || this.ensureSessionStorage();
+      const missingHistory = (dataset) => {
+        const byId = new Map(dataset.sessions.map((session) => [String(session.id), session.solves]));
+        for (const session of original.sessions) {
+          const expected = Math.max(Number(session.solveCount) || 0, session.solves.length);
+          if (!expected) continue;
+          const rows = byId.get(String(session.id)) || [];
+          const latest = session.latestSolveDate ? serverTimestamp(session.latestSolveDate) : null;
+          let covered = rows.length;
+          let hasLatest = true;
+          if (Number.isFinite(latest)) {
+            covered = 0;
+            hasLatest = false;
+            for (const solve of rows) {
+              const date = solve.date ?? solve.recorded_at ?? solve.updatedAt;
+              const time = date == null ? NaN : serverTimestamp(date);
+              if (time <= latest) covered++;
+              if (time === latest) hasLatest = true;
+            }
+          }
+          if (covered < expected) {
+            return `Only ${covered} of ${expected} solves found for ${session.name}. Choose a more complete backup.`;
+          }
+          const ids = session.solves.length && new Set(rows.map((solve) => String(solve.id)));
+          if (!hasLatest || session.solves.some((solve) => solve.id != null && !ids.has(String(solve.id)))) {
+            return `This backup is missing known solves from ${session.name}. Choose a more complete backup.`;
+          }
+        }
+        return null;
+      };
+      // Older versions cached the preview before flushing queued edits.
+      // Simulate the same replay, including moves, deletions and duplicates.
+      let missing = missingHistory(imported);
+      if (missing && this.pendingSessionWrites.length) {
+        missing = missingHistory(applySessionChanges(imported, this.pendingSessionWrites));
+      }
+      if (missing) throw new Error(missing);
+    }
+    // A missing session table says nothing about the other stores on this
+    // device. Limit both the SQL transaction and the browser writes below.
+    const backup = recover ? { sessions, activeSessionId, onlyIfNoSessions: true } : imported;
+    const { practiceSolves, algLibraryEntries = [], parseSettings, drill } = backup;
     const count = this.countSessionSolves(sessions);
     const summary = [`${count} ${count === 1 ? "solve" : "solves"}`];
-    const recover = Boolean(this.historyOpenFailed?.missing);
-    const keepPendingPractice = recover && this.practiceRecovery?.complete;
-    if (practiceSolves !== undefined && keepPendingPractice) {
-      summary.push(`Keep the pending practice history on this device (${this.practiceRecovery.solves.length} attempts) in place of the backup’s practice section`);
-    } else if (practiceSolves !== undefined) {
+    if (practiceSolves !== undefined) {
       summary.push(`${practiceSolves.length} practice ${practiceSolves.length === 1 ? "attempt" : "attempts"}`);
     }
     if (drill) summary.push(`${drill.attempts.length} drill attempts${drill.progress ? " and a paused review" : ""}`);
     if (algLibraryEntries.length) summary.push(`${algLibraryEntries.length} ${algLibraryEntries.length === 1 ? "algorithm" : "algorithms"}`);
     const action = recover
-      ? "Recover missing history from this backup? Queued changes will be replayed."
-      : `Replace session history with ${sessions.length} sessions?`;
-    if ((preview || recover) && !window.confirm(`${action}\n${summary.join(" · ")}\nOnly sections included in the backup will be restored.`)) {
+      ? `Restore session history only (${summary[0]})? Queued changes will be replayed.\nPractice, library, drills and settings stay on this device.`
+      : `Replace session history with ${sessions.length} sessions?\n${summary.join(" · ")}\nOnly sections included in the backup will be restored.`;
+    if ((preview || recover) && !window.confirm(action)) {
       return "Restore cancelled.";
     }
     const preferences = backup.libraryPreferences === undefined ? null : normalizeLibraryPreferences(backup.libraryPreferences);
@@ -724,11 +782,8 @@ class App extends React.Component {
     this.restoreGeneration = (this.restoreGeneration || 0) + 1;
     this.restoringLocalBackup = true;
     try {
-      const source = recover ? {
-        ...backup, onlyIfNoSessions: true, practiceSolves: keepPendingPractice ? undefined : practiceSolves,
-      } : backup;
       const write = this.localDatabaseWritePromise.catch(() => null)
-        .then(() => restoreBackupToDatabase(source, onProgress));
+        .then(() => restoreBackupToDatabase(backup, onProgress));
       this.localDatabaseWritePromise = write.catch(() => null);
       await write;
     } finally {
@@ -776,6 +831,7 @@ class App extends React.Component {
       }
       this.syncSessionsWithCloud(this.sessionStorageCache.activeSessionId).catch((error) => console.warn("Cloud sync after restore failed", error));
     });
+    if (recover) return `Session history restored. ${summary[0]} from the backup.`;
     const warning = !attemptsSaved || !progressSaved || !settingsSaved || !preferencesSaved || !reviewsSaved
       ? " Some settings or drills could not be saved to this device. Keep your backup." : "";
     return `Backup restored. ${summary.join(" · ")}.${warning}`;
@@ -788,8 +844,14 @@ class App extends React.Component {
     }
   };
 
-  checkUpdateReady = () => {
+  checkUpdateReady = (recovery) => {
     this.checkAttemptFinished();
+    if (recovery) {
+      if (!this.historyOpenFailed?.missing || !recovery()) {
+        throw new Error("Data changed. Save a new recovery file before updating.");
+      }
+      return;
+    }
     if (this.pendingSessionWrites.length || this.practiceRecovery) {
       throw new Error("Backup downloaded. Waiting for unsaved changes before updating. Try again shortly.");
     }
@@ -807,17 +869,31 @@ class App extends React.Component {
         return;
       }
 
-      await this.exportSolveBackup({
-        closeMenu: false, showNotice: false, fileLabel: "pre-update",
-        onProgress: (appUpdateMessage) => this.setState({ appUpdateMessage }),
-      });
+      const onProgress = (appUpdateMessage) => this.setState({ appUpdateMessage });
+      let recovery;
+      if (this.historyOpenFailed?.missing) {
+        // A compact preview can never stand in for full history. A browser
+        // download click also doesn't prove the user received the file.
+        recovery = this.recoveryCurrent;
+        if (!recovery?.()) {
+          const message = await this.exportRecoveryFile(onProgress);
+          onProgress(this.recoveryCurrent ? message + " Then tap Update app again." : message);
+          return;
+        }
+        if (!window.confirm("Is the private recovery file in Downloads? Continue only if you saved it. Updating won’t restore missing solves.")) {
+          onProgress("Update paused. Keep JBLD open.");
+          return;
+        }
+      } else {
+        await this.exportSolveBackup({ closeMenu: false, showNotice: false, fileLabel: "pre-update", onProgress });
+      }
       await waitForBackupStorage(this.localDatabaseWritePromise);
-      this.checkUpdateReady();
+      this.checkUpdateReady(recovery);
 
       this.setState({ appUpdateMessage: "Opening the updated app…" });
       await applyUpdate();
       // The drawer can be dismissed while the worker installs.
-      this.checkUpdateReady();
+      this.checkUpdateReady(recovery);
       this.reloadUpdatedApp();
     } catch (error) {
       this.setState({ appUpdateMessage: error?.message || "Couldn’t update JBLD. Try again." });
@@ -9566,7 +9642,9 @@ class App extends React.Component {
           <Dialog title="Backup" className="preferences_sheet"
             onClose={this.state.backupBusy ? undefined : () => this.setState({ showBackupMenu: false })}>
             <div className="backup_rows">
-              <button type="button" disabled={this.state.backupBusy} onClick={this.downloadLocalBackup}>Export backup</button>
+              <button type="button" disabled={this.state.backupBusy} onClick={this.downloadLocalBackup}>
+                {this.historyOpenFailed ? "Save recovery file" : "Export backup"}
+              </button>
               <button type="button" disabled={this.state.backupBusy || !this.state.solves_stats.length}
                 onClick={this.downloadSessionCsv}>Export session CSV</button>
               <label className="backup_file_picker">
@@ -9577,7 +9655,7 @@ class App extends React.Component {
                 savedAt={this.state.homeSavedAt} message={this.state.homeMessage} busy={this.state.backupBusy}
                 pair={this.pairHomeBackup} send={() => this.homeBackup?.run(true)}
                 disconnect={() => this.runBackupOperation("Disconnecting…", this.disconnectHomeBackup)} />
-              <button type="button" className="backup_reset" disabled={this.state.backupBusy} onClick={this.resetLocalAppData}>Reset local data</button>
+              <button type="button" className="backup_reset" disabled={this.state.backupBusy || Boolean(this.historyOpenFailed)} onClick={this.resetLocalAppData}>Reset local data</button>
             </div>
             <div className="backup_status" role="status">
               {this.state.backupMessage}

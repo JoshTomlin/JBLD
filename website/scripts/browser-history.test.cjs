@@ -77,6 +77,99 @@ test("closing a second JBLD window cannot roll back a solve from the first windo
   assert.deepEqual(await history(await open(context)), both);
 });
 
+test("standalone recovery copies only JBLD data without starting the app or changing storage", async (t) => {
+  const context = await isolatedProfile(t);
+  const page = await context.newPage();
+  const prepare = () => page.getByRole("button", { name: "Prepare copy" }).click();
+  const download = async () => {
+    await prepare();
+    const saved = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Save recovery file" }).click();
+    const copy = JSON.parse(fs.readFileSync(await (await saved).path(), "utf8"));
+    assert.equal(copy.format, "jbld-recovery-v1");
+    for (const warning of copy.warnings) assert.ok((await page.getByRole("status").innerText()).includes(warning));
+    return copy;
+  };
+  await page.goto(url + "recovery.html");
+  await prepare();
+  await page.getByText(/No JBLD data could be read/).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Save recovery file" }).isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => indexedDB.databases()), []);
+
+  const storage = { sessionChangesPending: '[{"id":"pending"}]', "pendingParse:test": "{}", memoDrillReviews: "{}" };
+  await page.evaluate((records) => {
+    Object.assign(localStorage, records, { unrelated: "private", pendingParseOther: "private" });
+    // Also exercise the missing-database check on browsers without enumeration.
+    Object.defineProperty(indexedDB, "databases", { value: undefined });
+  }, storage);
+  const partial = await download();
+  assert.deepEqual(partial.storage, storage);
+  assert.equal(partial.database, null);
+  assert.deepEqual(partial.warnings, ["No database files found."]);
+  await page.reload();
+  assert.deepEqual(await page.evaluate(() => indexedDB.databases()), []);
+
+  const name = "/pglite/jbld-local-db";
+  const timestamp = 1712345678901;
+  const bytes = Buffer.alloc(3 * 65536 + 5); // Cross a base64 chunk boundary.
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i & 255;
+  const files = [
+    { path: name + "/base", mode: 0o40700, timestamp },
+    { path: name + "/base/data", mode: 0o100600, timestamp, contents: bytes.toString("base64") },
+    { path: name + "/base/empty", mode: 0o100600, timestamp, contents: "" },
+    { path: name + "/base/empty-unsigned", mode: 0o100600, timestamp, contents: "" },
+    { path: name + "/base/signed", mode: 0o100600, timestamp, contents: "AH+A/w==" },
+  ];
+  await page.evaluate(({ name, files }) => new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, 21);
+    request.onupgradeneeded = () => {
+      const store = request.result.createObjectStore("FILE_DATA");
+      for (const { path, mode, timestamp, contents } of files) {
+        const row = { mode, timestamp: new Date(timestamp) };
+        const Type = path.endsWith("/data") || path.endsWith("-unsigned") ? Uint8Array : Int8Array;
+        if (contents !== undefined) row.contents = Type.from(atob(contents), (ch) => ch.charCodeAt(0));
+        store.put(row, path);
+      }
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => { request.result.close(); resolve(); };
+  }), { name, files });
+  const snapshot = () => page.evaluate(async () => ({
+    databases: await indexedDB.databases(), storage: { ...localStorage }, app: Boolean(window.jbldDbDebug),
+  }));
+  const before = await snapshot();
+  assert.equal(before.app, false);
+  await page.evaluate(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    window.transactionModes = [];
+    IDBDatabase.prototype.transaction = function (stores, mode = "readonly", ...args) {
+      window.transactionModes.push(mode);
+      return transaction.call(this, stores, mode, ...args);
+    };
+  });
+  const full = await download();
+  assert.deepEqual(full.storage, storage);
+  assert.deepEqual(full.warnings, []);
+  assert.deepEqual(full.database, { name, version: 21, files });
+  assert.deepEqual(await page.evaluate(() => window.transactionModes), ["readonly"]);
+  assert.deepEqual(await snapshot(), before);
+
+  await page.reload();
+  await page.evaluate(() => {
+    Object.defineProperty(window, "localStorage", { get() { throw new Error("Unavailable"); } });
+    Reflect.deleteProperty(Uint8Array.prototype, "toBase64"); // Older Chromium fallback.
+  });
+  const databaseOnly = await download();
+  assert.deepEqual(databaseOnly.warnings, ["Browser records could not be read."]);
+  assert.deepEqual(databaseOnly.database, full.database);
+  await page.reload();
+  await page.evaluate(() => { indexedDB.open = () => { throw new Error("Unavailable"); }; });
+  const storageOnly = await download();
+  assert.deepEqual(storageOnly.warnings, ["The database could not be copied."]);
+  assert.deepEqual(storageOnly.storage, storage);
+  assert.equal(storageOnly.database, null);
+});
+
 test("an edited phone export survives an isolated restore, pairing, automatic backup and reopen", async (t) => {
   const { run } = require("../../homelab/phone.cjs");
   const { readBaselineLibrary, readSnapshot, saveSnapshot } = require("../../homelab/archive.cjs");

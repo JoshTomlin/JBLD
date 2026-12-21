@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17191c">
+  <meta name="robots" content="noindex">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>JBLD recovery</title>
+  <style>
+    body { background:#17191c; color:#f1f3f5; font:17px/1.5 system-ui; margin:0 }
+    main { max-width:26rem; margin:10vh auto; padding:0 1.4rem }
+    h1 { font-size:1.65rem; margin:0 0 1rem }
+    p { color:#c4cbd2 }
+    button, a { display:block; box-sizing:border-box; width:100%; font:inherit; font-weight:650; text-align:center;
+      text-decoration:none; border:0; padding:.85rem 1rem; border-radius:.65rem; color:#17191c; background:#73d9c7 }
+    button:disabled { opacity:.6 }
+    [hidden] { display:none }
+    output { display:block; margin:1rem 0; color:#dce1e6 }
+  </style>
+  <script type="module" src="./recovery.js"></script>
+</head>
+<body>
+  <main>
+    <h1>JBLD recovery</h1>
+    <p>Leave JBLD idle. This copies its stored files and queued changes without opening the app or changing your data.</p>
+    <button type="button" disabled>Prepare copy</button>
+    <output role="status">Starting…</output>
+    <a hidden>Save recovery file</a>
+    <p>Keep this file private. It can include old records and pairing details. Nothing is uploaded. Use it for offline recovery only.</p>
+  </main>
+</body>
+</html>

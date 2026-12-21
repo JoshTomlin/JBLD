@@ -3,6 +3,8 @@
 const fs = require("fs");
 const path = require("path");
 const root = path.resolve(__dirname, "..");
+// The standalone rescue page must also work without loading React or PGlite.
+fs.copyFileSync(path.join(root, "src/utils/recoveryArchive.js"), path.join(root, "public/recoveryArchive.js"));
 const packageDir = path.resolve(path.dirname(require.resolve("@electric-sql/pglite")), "..");
 const { version } = require(path.join(packageDir, "package.json"));
 const runtimeFiles = fs.readdirSync(path.join(packageDir, "dist")).filter((name) => /\.(js|wasm|data)$/.test(name));

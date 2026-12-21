@@ -3,7 +3,7 @@
 export function historyFailure(error, kind) {
   const stage = error?.jbldStage || kind;
   if (error?.code === "INCOMPLETE_SESSION_PREVIEW") {
-    return { stage, missing: true, message: "Only a session summary is available. Restore a backup from the menu." };
+    return { stage, missing: true, message: "Session history is incomplete. Save a recovery file in Backup before restoring." };
   }
   if (error?.name === "QuotaExceededError") {
     return { stage, message: "Device storage is full. Free space without clearing JBLD data." };

@@ -1,6 +1,7 @@
 jest.mock("./serviceWorkerRegistration", () => ({
   getAppUpdate: jest.fn(),
 }));
+jest.mock("./utils/recoveryArchive", () => ({ createRecoveryArchive: jest.fn() }));
 
 jest.mock("./utils/bldParser", () => ({
   buildSolveAnalysis: jest.fn(),
@@ -81,6 +82,7 @@ import { buildSolveReplay } from "./utils/solveReplay";
 import { connectGanCube } from "gan-web-bluetooth";
 import { Subject } from "rxjs";
 import { getAppUpdate } from "./serviceWorkerRegistration";
+import { createRecoveryArchive } from "./utils/recoveryArchive";
 import { normalizeForOrientation } from "./utils/localCommParser";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
 import {
@@ -2432,14 +2434,24 @@ describe("practice history, backups and statistics", () => {
     }
   });
 
-  it("confirms keeping a complete pending practice snapshot over backup practice during emergency restore", async () => {
+  it("restores only sessions over a missing database and keeps pending practice, library, drills and settings", async () => {
     const pending = { complete: true, solves: makeSolves(2) };
     localStorage.setItem("practiceSolvesPending", JSON.stringify(pending));
+    const device = {
+      setting: { ID: "device" }, algReviewAttemptRecords: [{ id: "mine" }],
+      algReviewProgress: { currentIndex: 0, queue: [{ id: "my-case", memo_word: "Mine" }] },
+      memoDrillReviews: { mine: { due: 4, streak: 2 } }, "jbld-library-preferences": { saved: ["mine"] },
+    };
+    for (const [key, value] of Object.entries(device)) localStorage.setItem(key, JSON.stringify(value));
     const app = createApp();
     const session = { id: "s", solves: makeSolves(1, false) };
     const history = { sessions: [session], activeSessionId: session.id };
     const practiceSolves = [{ ...pending.solves[0], id: "backup-only" }];
-    const file = { text: async () => JSON.stringify({ ...history, practiceSolves }) };
+    const file = { text: async () => JSON.stringify({
+      ...history, practiceSolves, version: 4, parseSettings: { ID: "old-backup" },
+      algLibrary: { entries: [{ id: "edge-ne", piece_type: "edge", case_code: "NE", alg: "R U" }] },
+      drill: { version: 1, attempts: [], progress: null }, memoReviews: {}, libraryPreferences: { saved: [] },
+    }) };
     localStorage.setItem("sessions", JSON.stringify(app.buildCompactSessionStorage([session])));
     bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(Object.assign(new Error("Missing"), {
       code: "INCOMPLETE_SESSION_PREVIEW", jbldStage: "session-import",
@@ -2455,14 +2467,72 @@ describe("practice history, backups and statistics", () => {
     const confirm = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     try {
       expect(await app.restoreBackupFile(file)).toMatch(/cancelled/);
-      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/keep the pending practice history.*2 attempts.*backup/i));
+      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/session history only.*1 solve/i));
       expect(restoreBackupToDatabase).not.toHaveBeenCalled();
       expect(JSON.parse(localStorage.getItem("practiceSolvesPending"))).toEqual(pending);
       expect(await app.restoreBackupFile(file)).toMatch(/restored/);
-      expect(restoreBackupToDatabase).toHaveBeenCalledWith(
-        expect.objectContaining({ onlyIfNoSessions: true, practiceSolves: undefined }), expect.any(Function));
+      expect(restoreBackupToDatabase).toHaveBeenCalledWith({
+        sessions: [expect.objectContaining(session)], activeSessionId: session.id, onlyIfNoSessions: true,
+      }, expect.any(Function));
       expect(app.state.practiceSolves).toEqual(pending.solves);
+      for (const [key, value] of Object.entries(device)) expect(JSON.parse(localStorage.getItem(key))).toEqual(value);
       expect(localStorage.getItem("practiceSolvesPending")).toBeNull();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("rejects short, unrelated or stale backups before changing the missing session preview or journal", async () => {
+    const app = createApp();
+    const session = { id: "s", name: "Main", solves: makeSolves(5, false) };
+    const summary = JSON.stringify(app.buildCompactSessionStorage([session]));
+    localStorage.setItem("sessions", summary);
+    bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(Object.assign(new Error("Missing"), {
+      code: "INCOMPLETE_SESSION_PREVIEW",
+    }));
+    await expect(app.bootstrapLocalPersistence()).rejects.toThrow("Missing");
+    app.updateActiveSessionSolves(() => [{ id: "later", date: 8 }]);
+    const journal = localStorage.getItem("sessionChangesPending");
+    const restore = (sessions) => app.restoreBackupFile({ text: async () => JSON.stringify({ sessions }) });
+    const confirm = jest.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      await expect(restore([{ ...session, id: "other" }])).rejects.toThrow(/0 of 5 solves.*Main/);
+      await expect(restore([
+        { ...session, solves: session.solves.slice(0, 4) },
+        { id: "other", solves: [{ id: "other-solve", date: 5 }] },
+      ])).rejects.toThrow(/4 of 5 solves.*Main/);
+      await expect(restore([{ ...session, solves: session.solves.map((solve) => ({ ...solve, date: 1 })) }]))
+        .rejects.toThrow(/missing known solves.*Main/i);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(restoreBackupToDatabase).not.toHaveBeenCalled();
+      expect(localStorage.getItem("sessions")).toBe(summary);
+      expect(localStorage.getItem("sessionChangesPending")).toBe(journal);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("counts a previewed solve in the journal once and allows unrelated empty placeholders", async () => {
+    const app = createApp();
+    const session = { id: "s", solves: makeSolves(4, false) };
+    const backup = { sessions: [{ ...session, solves: session.solves.slice(0, 3) }], activeSessionId: "s" };
+    const preview = app.buildCompactSessionStorage([session, { id: "empty", solves: [] }]);
+    localStorage.setItem("sessions", JSON.stringify(preview));
+    localStorage.setItem("sessionChangesPending", JSON.stringify([{
+      sessions: [{ id: "s" }], solves: session.solves.slice(2).map((solve) => ({ sessionId: "s", solve })),
+      deletedSessionIds: [], deletedSolveIds: [],
+    }]));
+    bootstrapLegacyStorageIntoDatabase.mockRejectedValueOnce(Object.assign(new Error("Missing"), {
+      code: "INCOMPLETE_SESSION_PREVIEW",
+    })).mockResolvedValueOnce(backup);
+    bootstrapPracticeStorageIntoDatabase.mockResolvedValueOnce([]);
+    await expect(app.bootstrapLocalPersistence()).rejects.toThrow("Missing");
+    const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      const file = { text: async () => JSON.stringify(backup) };
+      expect(await app.restoreBackupFile(file)).toMatch(/session history restored/i);
+      expect(app.ensureSessionStorage().activeSession.solves).toEqual(session.solves);
+      expect(localStorage.getItem("sessionChangesPending")).toBeNull();
     } finally {
       confirm.mockRestore();
     }
@@ -3409,6 +3479,50 @@ describe("menu app updates", () => {
     await app.refreshAppWithoutClearingData();
     expect(getAppUpdate).toHaveBeenCalledTimes(2);
     expect(app.state.appUpdateMessage).toMatch(/up.to.date|latest/i);
+  });
+
+  it("requires a saved recovery copy before updating with incomplete history", async () => {
+    const activate = jest.fn();
+    getAppUpdate.mockResolvedValue(activate);
+    app.historyOpenFailed = { missing: true };
+    app.pendingSessionWrites = [{ solves: [] }];
+    const blob = new Blob(["private"]);
+    createRecoveryArchive.mockResolvedValueOnce({ blob, name: "recovery.json", warnings: [], stillCurrent: () => true });
+    const confirm = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await app.refreshAppWithoutClearingData();
+      expect(app.downloadBlobFile).toHaveBeenCalledWith(blob, "recovery.json");
+      expect(activate).not.toHaveBeenCalled();
+      await app.refreshAppWithoutClearingData();
+      expect(activate).not.toHaveBeenCalled();
+      await app.refreshAppWithoutClearingData();
+      expect(activate).toHaveBeenCalledTimes(1);
+      expect(app.reloadUpdatedApp).toHaveBeenCalledTimes(1);
+      expect(app.pendingSessionWrites).toHaveLength(1);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("never reloads after a partial capture or changes during activation", async () => {
+    app.historyOpenFailed = { missing: true };
+    const activate = jest.fn(() => { app.pendingSessionWrites = [{ solves: [] }]; });
+    getAppUpdate.mockResolvedValue(activate);
+    createRecoveryArchive.mockResolvedValueOnce({ warnings: ["Missing files"] });
+    await app.refreshAppWithoutClearingData();
+    expect(app.state.appUpdateMessage).toMatch(/partial recovery/i);
+    expect(activate).not.toHaveBeenCalled();
+    const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      createRecoveryArchive.mockResolvedValueOnce({ warnings: [], stillCurrent: () => true });
+      await app.downloadLocalBackup();
+      await app.refreshAppWithoutClearingData();
+      expect(activate).toHaveBeenCalledTimes(1);
+      expect(app.reloadUpdatedApp).not.toHaveBeenCalled();
+      expect(app.state.appUpdateMessage).toMatch(/data changed/i);
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it("backs up but does not reload while edits are still waiting for the database", async () => {

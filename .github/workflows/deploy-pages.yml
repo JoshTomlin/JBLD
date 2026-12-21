@@ -55,7 +55,7 @@ jobs:
         run: |
           npm test -- --watchAll=false --runInBand
           npm run test:storage
-          node --test --test-concurrency=1 ../homelab/*.test.cjs scripts/verify-phone-backup.test.cjs
+          node --test --test-concurrency=1 ../homelab/*.test.cjs scripts/verify-phone-backup.test.cjs scripts/inspect-recovery.test.cjs
           python3 -B -m unittest discover -s ../server -p 'test*.py'
         env:
           CI: "true"
