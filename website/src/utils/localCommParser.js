@@ -222,6 +222,9 @@ function translateAlgorithm(tokens, translation) {
     .map((char) => (char in translation ? translation[char] : char))
     .join("")
     .replace(/''/g, "")
+    // Reversing an axis leaves its half turn unchanged. A stray x'2 here
+    // would be counted as a recorded turn and shift every comm boundary.
+    .replace(/'2/g, "2")
     .trim()
     .split(/\s+/)
     .filter(Boolean);

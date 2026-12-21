@@ -5,9 +5,11 @@ jest.mock("cubing/kpuzzle", () => global.cubing.kpuzzle);
 jest.mock("cubing/puzzles", () => global.cubing.puzzles);
 
 const { Alg } = require("cubing/alg");
+const { KPuzzle } = require("cubing/kpuzzle");
+const { experimentalCube3x3x3KPuzzle } = require("cubing/puzzles");
 const { getBundledAlgLibraryEntries } = require("../data/bundledAlgLibrary");
 const { DEFAULT_LETTER_PAIRS } = require("./letterScheme");
-const { buildLocalCommAnalysis, checkEdgeBoundary } = require("./localCommParser");
+const { buildLocalCommAnalysis, checkEdgeBoundary, orientationRotationSequences } = require("./localCommParser");
 const { assignDisplayPhases } = require("./solvePhases");
 
 const library = getBundledAlgLibraryEntries();
@@ -53,6 +55,22 @@ it("respects a recorded UF/UB parity convention", () => {
   };
   expect(checkEdgeBoundary(recording, { move_end_index: 1 }, 3)).toBe("corner");
   expect(checkEdgeBoundary({ ...recording, recordingContext: null }, { move_end_index: 1 }, 3)).toBeNull();
+});
+
+it("keeps the boundary at the same physical turn in all 24 top/front orientations", () => {
+  const colors = ["white", "orange", "green", "red", "blue", "yellow"];
+  for (const rotation of orientationRotationSequences) {
+    const cube = new KPuzzle(experimentalCube3x3x3KPuzzle);
+    cube.applyAlg(new Alg(rotation));
+    const centers = cube.state.CENTERS.permutation;
+    const physical = (moves) => moves.replace(/[ULFRBD]/g, (face) => "ULFRBD"[centers["ULFRBD".indexOf(face)]]);
+    const recording = {
+      cube_orientation: colors[centers[0]] + "-" + colors[centers[2]],
+      scramble: physical(alg("parity-b") + " U'"),
+      solve: physical("U R D R' D'"),
+    };
+    expect(checkEdgeBoundary(recording, { move_end_index: 1 }, 5)).toBe("corner");
+  }
 });
 
 it("keeps leading, internal and trailing gaps in order and groups consecutive unknowns before parity", () => {
