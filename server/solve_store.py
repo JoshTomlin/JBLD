@@ -5,7 +5,7 @@ from datetime import datetime
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
-from DB_LOGS import calc_pauses, process_solve_stats, solve_length, total_algs as count_total_algs, convert_to_num
+from DB_LOGS import calc_pauses, process_cube_stats, solve_length, total_algs as count_total_algs, convert_to_num
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS SESSIONS (
@@ -356,7 +356,7 @@ def save_parsed_solve(post_data, cube, parsed_response):
     user_id = post_data.get("ID") or "anonymous"
     requested_session_id = post_data.get("SESSION_ID")
     scramble_type = post_data.get("SCRAMBLE_TYPE") or "3x3"
-    metadata = process_solve_stats(cube.solve_stats, cube.moves_time)
+    metadata = process_cube_stats(cube)
     total_moves = solve_length(metadata)
     total_pauses = calc_pauses(metadata)
     total_algs = count_total_algs(metadata)

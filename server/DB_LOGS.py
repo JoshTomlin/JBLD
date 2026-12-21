@@ -1,224 +1,146 @@
-import os
 import json
-import psycopg2
+import math
+import os
 from datetime import datetime
-from BLD_Parser import Cube
+
 
 def convert_to_num(value):
-    
-    if value is None:
+    if value is None or not str(value).strip():
         return None
-
-    value = value.strip()
-
+    value = str(value).strip()
     if ":" in value:
-        #print('found colon')
         minutes, seconds = value.split(":")
-        #print(minutes, seconds, float(minutes) * 60 + float(seconds))
         return float(minutes) * 60 + round(float(seconds), 2)
-
-    #print(float(value))
     return float(value)
-    
 
-# cube.solve_stats is a list of info about each move. When a comm is found, info about the comm is stored in ['comment']
-# Want to form a list of algs used, how long each alg too to execute, how many edge, corner, flip, twists and parities there are and recog time between algs.
 
-# {'count': 1, 'move': 'L', 'ed': 5, 'cor': 1, 'comment': {}, 'diff': 0.7908496732026143, 'perm': 'blah'} I think ed, cor are number solved
-# 'comment': {'comm': ['C', 'B', ' twist'], 'piece_type_2': {'edge': False, 'corner': True, 'parity': False}, 'piece_type': 'corner', 'parse_lp': 'CB twist', 'moves_from_start': 29, 'count_moves': 16, 'piece_change': 'corners', 'alg_str': ["U R' D R D' R' D R U' R' D' R D R' D' R", {'edge': False, 'corner': True, 'parity': False}], 'alg_time': 1.94, 'alg_str_original': "U R' D R D' R' D R U' R' D' R D R' D' R"}
+def _recognition_gap(move_times, previous_end):
+    # solve_stats begins with state zero. Offsets begin with the first turn.
+    # After turn n the boundary is offsets[n-1] -> offsets[n].
+    if not move_times:
+        return None
+    if previous_end is None:
+        return 0
+    if not 0 < previous_end < len(move_times):
+        return None
+    start, end = move_times[previous_end - 1:previous_end + 1]
+    if start is None or end is None or end < start or not math.isfinite(end - start):
+        return None
+    return round(end - start, 2)
 
-# Idea for finding flip algs: Cancel comms that have helpers, then check if two letters are on same piece
-def process_solve_stats(stats, move_times):
 
-    #if(stats[-1]['ed'] != 12 or stats[-1]['cor'] != 8):
-     #   print('DNF solve')
-      #  return {}
+def _same_piece(first, second, phase, letters):
+    if first == second:
+        return False
+    if letters is None:
+        # Default Speffz scheme for callers with historical stats only.
+        pieces = (("AQ", "BM", "CI", "DE", "FL", "GX", "HR", "JP", "KU", "NT", "OV", "SW")
+                  if phase == "edge" else ("AER", "BQN", "CJM", "DIF", "UGL", "VKP", "WOT", "XSH"))
+        return len(first) == len(second) == 1 and any(first in p and second in p for p in pieces)
+    size = 2 if phase == "edge" else 3
+    if letters:
+        # Labels such as A and B each occur on both an edge and a corner.
+        stickers = {label: name for name, label in letters.items() if len(name) == size}
+        first, second = stickers.get(first), stickers.get(second)
+    return bool(first and second and len(first) == len(second) == size and sorted(first) == sorted(second))
 
-    edge_comms = [] # (comm, recog, exec, alg)
-    cor_comms = [] # (comm, recog, exec, alg)
-    parity = {}
-    alg_total = 0
-    move_count = 0
-    metadata = {}
-    comm_events = []
 
-    cur_recog = 0
-    new_alg = False
-    cur_move_index = 0
-    i = 0
+def _merge_helper(previous, current, letters):
+    # Only physically adjacent comms can be a helper pair. In particular an
+    # intervening corner must not disappear into a later edge reconstruction.
+    phase = current["phase"]
+    if previous["phase"] != phase or phase == "parity":
+        return False
+    a, b = previous["comm"], current["comm"]
+    if len(a) != 3 or len(b) != 3 or a[0] != b[0] or a[2] != b[1]:
+        return False
+    if a[2] in ("flip", "twist") or b[2] in ("flip", "twist"):
+        return False
+
+    target = b[2]
+    if _same_piece(a[1], target, phase, letters):
+        target = "flip" if phase == "edge" else "twist"
+    previous["comm"] = [a[0], a[1], target]
+    previous["alg"] += " " + current["alg"]
+    previous["alg_length"] += current["alg_length"]
+    # A combined event spans the intervening gap as well as the two algs.
+    durations = (previous["exe"], current["recog"], current["exe"])
+    previous["exe"] = None if None in durations else round(sum(durations), 2)
+    return True
+
+
+def process_cube_stats(cube):
+    letters = getattr(cube, "dict_lp", None) if getattr(cube, "parse_to_lp", True) else {}
+    return process_solve_stats(cube.solve_stats, cube.moves_time, letters)
+
+
+def process_solve_stats(stats, move_times=(), letters=None):
+    """Build chronological comms without modifying the parser's solve.
+
+    Flask logs a result and then saves it. Both passes must see the original
+    targets, including any helpers in a flip or twist.
+    """
+    events = []
+    previous_end = None
     for move in stats:
-        i += 1
-        print(i)
-        if new_alg:
-            if cur_move_index == 0:
-                cur_recog = move_times[cur_move_index]
-            else:
-                cur_recog = move_times[cur_move_index] - move_times[cur_move_index - 1]
-            new_alg = False
+        comment = move["comment"]
+        if "mistake" in comment:
+            break
+        if "comm" not in comment:
+            continue  # Initial state, ordinary move, or memo rotation.
+        kind = comment["piece_type_2"]
+        phase = next((key for key in ("edge", "corner", "parity") if kind.get(key)), None)
+        if not phase:
+            continue
+        alg = comment["alg_str"][0]
+        entry = {
+            "phase": phase,
+            "recog": _recognition_gap(move_times, previous_end),
+            "exe": comment.get("alg_time"),
+            "comm": [target.strip() for target in comment["comm"]],
+            "alg": alg,
+            "alg_length": len(alg.split()),
+        }
+        previous_end = move["count"]
+        if not events or not _merge_helper(events[-1], entry, letters):
+            events.append(entry)
 
-        if move['comment']:
-            if 'mistake' in move['comment'].keys():
-                break
+    parity = next((item for item in reversed(events) if item["phase"] == "parity"), {})
+    return {
+        "edge_comms": [item for item in events if item["phase"] == "edge"],
+        "corner_comms": [item for item in events if item["phase"] == "corner"],
+        "parity": parity,
+        "comm_events": events,
+        "alg_total": len(events),
+        "has_parity": bool(parity),
+        "move_count": sum(item["alg_length"] for item in events),
+    }
 
-            data = {}
-            data['recog'] = cur_recog
-            print(move['comment'])
-            data['exe'] = move['comment']['alg_time']
-            data['comm'] = move['comment']['comm']
-            data['alg'] = move['comment']['alg_str'][0]
-            data['alg_length'] = alg_length(data['alg'])
-            move_count += data['alg_length']
 
-            data['comm'][0] = data['comm'][0].strip()
-            data['comm'][1] = data['comm'][1].strip()
-            data['comm'][2] = data['comm'][2].strip()
+def _events(metadata):
+    if "comm_events" in metadata:
+        return metadata["comm_events"]
+    # Saved metadata from before chronological event tracking.
+    parity = metadata.get("parity")
+    return metadata["edge_comms"] + metadata["corner_comms"] + ([parity] if parity else [])
 
-            if move['comment']['piece_type_2']['edge']:
-                # Check for cancellation with a helper
-                if edge_comms:
-                    if edge_comms[-1]['comm'][0] == data['comm'][0] and edge_comms[-1]['comm'][2] == data['comm'][1]:
-                        edge_comms[-1]['comm'] = cancel_edge_comms(edge_comms[-1]['comm'], data['comm'])
-                        edge_comms[-1]['exe'] += data['exe']
-                        edge_comms[-1]['alg'] = edge_comms[-1]['alg'] + " " + data['alg']
-                        edge_comms[-1]['alg_length'] += data['alg_length']
-                    else:
-                        data['phase'] = 'edge'
-                        edge_comms.append(data)
-                        comm_events.append(data)
-
-                else: 
-                    data['phase'] = 'edge'
-                    edge_comms.append(data)
-                    comm_events.append(data)
-            elif move['comment']['piece_type_2']['corner']:
-                # Check for cancellation with a helper
-                if cor_comms:
-                    if cor_comms[-1]['comm'][0] == data['comm'][0] and cor_comms[-1]['comm'][2] == data['comm'][1]:
-                        cor_comms[-1]['comm'] = cancel_corner_comms(cor_comms[-1]['comm'], data['comm'])
-                        cor_comms[-1]['exe'] += data['exe']
-                        cor_comms[-1]['alg'] = cor_comms[-1]['alg'] + " " + data['alg']
-                        cor_comms[-1]['alg_length'] += data['alg_length']
-                    else:
-                        data['phase'] = 'corner'
-                        cor_comms.append(data)
-                        comm_events.append(data)
-                else:
-                        data['phase'] = 'corner'
-                        cor_comms.append(data)
-                        comm_events.append(data)
-            elif move['comment']['piece_type_2']['parity']:
-                data['phase'] = 'parity'
-                parity = data
-                comm_events.append(data)
-
-            new_alg = True
-
-        cur_move_index += 1
-
-    alg_total = len(edge_comms) + len(cor_comms)
-    has_parity = False
-    if parity:
-        has_parity = True
-        alg_total += 1
-    
-
-    metadata['edge_comms'] = edge_comms
-    metadata['corner_comms'] = cor_comms
-    metadata['parity'] = parity
-    metadata['comm_events'] = comm_events
-    metadata['alg_total'] = alg_total
-    metadata['has_parity'] = has_parity
-    metadata['move_count'] = move_count
-    
-
-    return metadata
-
-def cancel_edge_comms(comm1, comm2):
-    if comm1[0] != comm2[0] or comm1[2] != comm2[1]:
-        print('No cancellation')
-        return comm1
-    
-    new_comm = comm1
-    new_comm[2] = comm2[2]
-
-    if is_flip(new_comm[1], new_comm[2]):
-        # cancelled into FLIP
-        new_comm[2] = 'flip'
-
-    return new_comm
-
-def cancel_corner_comms(comm1, comm2):
-    if comm1[0] != comm2[0] or comm1[2] != comm2[1]:
-        print('No cancellation')
-        return comm1
-    
-    new_comm = comm1
-    new_comm[2] = comm2[2]
-
-    twist = is_twist(new_comm[1], new_comm[2])
-
-    if twist == 1:
-        # cancelled into TWIST cw for 2nd piece
-        new_comm[2] = 'twist'
-    if twist == -1:
-        # cancelled into TWIST ccw for 2nd piece
-        new_comm[2] = 'twist'
-
-    return new_comm
-            
-def is_flip(a, b):
-    # hard coded because I cbf
-    opp_edge = {'A': 'Q', 'B': 'M', 'D':'E', 'E':'D', 'F':'L', 'G':'X', 'H':'R', 'J':'P', 'K':'U', 'L':'F', 'N':'T', 'O':'V', 'P':'J', 'Q':'A', 'R':'H', 'S':'W', 'T':'N', 'U':'K', 'V':'O', 'W':'S', 'X':'G'}
-    return a == opp_edge[b]
-
-# return 0 for different, 1 for cw, -1 for ccw.
-def is_twist(a, b):
-    corners = [['A','E','R'], ['B', 'Q', 'N'], ['D','I','F'], ['U','G','L'], ['V', 'K', 'P'], ['W', 'O', 'T'], ['X', 'S', 'H']]
-    for piece in corners:
-        if a in piece and b in piece:
-            x = piece.index(a)
-            y = piece.index(b)
-
-            if x == y: 
-                return 0
-            if y == x + 1 or y == x - 2:
-                return 1
-            else:
-                return -1
-    return 0
-
-def alg_length(alg):
-    return alg.strip().count(' ') + 1
 
 def solve_length(metadata):
-    moves = 0
-    for comm in metadata['edge_comms']:
-        moves += comm['alg_length']
-    for comm in metadata['corner_comms']:
-        moves += comm['alg_length']
-    if metadata['parity']:
-        moves += metadata['parity']['alg_length']
-    return moves
+    return sum(comm["alg_length"] for comm in _events(metadata))
+
 
 def calc_pauses(metadata):
-    total = 0
-    for comm in metadata['edge_comms']:
-        total += comm['recog']
-    for comm in metadata['corner_comms']:
-        total += comm['recog']
-    if metadata['parity']:
-        total += metadata['parity']['recog']
-    return total
+    pauses = [comm["recog"] for comm in _events(metadata)]
+    return None if None in pauses else round(sum(pauses), 2)
+
 
 def total_algs(metadata):
-    total = 0
-    if metadata['has_parity']:
-        total = 1
-    
-    return total + len(metadata['edge_comms']) + len(metadata['corner_comms'])
+    return len(_events(metadata))
 
 
 def add_log_of_request(request, ip, status, cube=None, error=None):
+    import psycopg2
+
     DB_HOST = os.getenv("DB_HOST")
     DB_NAME = os.getenv("DB_NAME")
     DB_USER = os.getenv("DB_USER")
@@ -228,34 +150,23 @@ def add_log_of_request(request, ip, status, cube=None, error=None):
 
     post_data = json.dumps(request)
   
-    user_id = os.environ["ID"]
+    user_id = request.get("ID")
     cur_time_str = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
     
     conn = psycopg2.connect(dbname=DB_NAME, user=DB_USER, password=DB_PASS, host=DB_HOST)
     cur = conn.cursor()
     
     if cube:
-        print('Calculating times')
         memo_time = convert_to_num(cube.memo_time)
         time_solve = convert_to_num(cube.time_solve)
         exe_time = convert_to_num(cube.exe_time)
         fluidness = cube.fluidness
         success = cube.success
-        #print(memo_time, time_solve, exe_time)
-        
-        #print('algs')
-        #print(cube.algs_executed)
-        print('Process solve stats')
-        print('move times:', cube.moves_time)
-        print(cube.solve_stats)
-        solve_metadata = process_solve_stats(cube.solve_stats, cube.moves_time)
-
+        solve_metadata = process_cube_stats(cube)
         sl = solve_length(solve_metadata)
         total_pauses = calc_pauses(solve_metadata)
         ta = total_algs(solve_metadata)
-        turns_per_second = round(sl / exe_time, 2)
-
-        print('move times:', cube.moves_time)
+        turns_per_second = round(sl / exe_time, 2) if exe_time else None
 
         cur.execute("INSERT INTO LOGS (REQUEST, POST_TXT, POST_URL, STATUS, IP, SOLVE_TIME, EXE, MEMO, FLUIDNESS, DATE, SUCCESS, ID, SOLVE_METADATA, TOTAL_MOVES, TOTAL_ALGS, TPS, TOTAL_PAUSES) VALUES (%s,%s,%s,%s,%s,%s,%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", 
                     (post_data, cube.parsed_solve["txt"], cube.parsed_solve["cubedb"], status, ip, time_solve, exe_time, memo_time, fluidness, cur_time_str, success, user_id, json.dumps(solve_metadata), sl, ta, turns_per_second, total_pauses))
