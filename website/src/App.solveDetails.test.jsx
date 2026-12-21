@@ -1405,7 +1405,7 @@ describe("solve details view data", () => {
     const comm = { phase: "edge", parse_text: "AB" };
     const app = new App();
     app.buildSolveRecord = jest.fn(() => ({ comm_stats: [comm], date: 1234 }));
-    app.updateActiveSessionSolves = jest.fn();
+    app.appendSessionAttempt = jest.fn();
     app.persistPracticeSolves = jest.fn();
     app.markAlgLibraryCommsSeen = jest.fn();
     app.hasCloudSync = jest.fn(() => false);
@@ -2649,7 +2649,7 @@ describe("practice history, backups and statistics", () => {
       { id: "b", name: "Evening", solves: [] },
     ];
     app.persistSessionStorage(sessions, "a", { skipDatabaseMirror: true });
-    app.setState({ activeView: "sessions", sessions, activeSessionId: "a", solves_stats: sessions[0].solves });
+    app.setState({ activeView: "history", historySessionMenuOpen: true, sessions, activeSessionId: "a", solves_stats: sessions[0].solves });
     const view = render(app.desktop_layout());
     fireEvent.click(view.getByRole("button", { name: "Edit session Morning" }));
     const dialog = within(view.getByRole("dialog", { name: "Edit session" }));
@@ -2670,40 +2670,29 @@ describe("practice history, backups and statistics", () => {
     expect(app.state.sessions[0].solves).toBe(sessions[0].solves);
   });
 
-  it("opens a Sydney day or run from Sessions without moving solves or resetting session ranks", () => {
+  it("switches sessions and sets the idle interval in History without a move action or a separate tab", () => {
     const app = createApp();
-    app.openSolveDetails = jest.fn();
-    const at = Date.parse("2026-12-20T21:00:00Z");
-    const solves = makeSolves(4, false).map((solve, i) => ({
-      ...solve, date: at + [-1440, 0, 200, 202][i] * 60000, DNF: i === 3,
-    }));
+    const solves = makeSolves(4, false);
     const sessions = [{ id: "a", name: "Timed", solves }, { id: "b", name: "Speed", solves: [] }];
-    app.setState({ activeView: "sessions", activeSessionId: "a", sessions, solves_stats: solves });
+    app.persistSessionStorage(sessions, "a", { skipDatabaseMirror: true });
+    app.setState({ activeView: "history", activeSessionId: "a", sessions, solves_stats: solves });
     const view = render(app.desktop_layout());
-    const overview = within(view.getByRole("region", { name: "Session activity" }));
-    expect(overview.getAllByRole("button")).toHaveLength(2);
-    expect(overview.getByText("2/3")).toBeTruthy();
-    fireEvent.change(overview.getByRole("combobox"), { target: { value: "60" } });
+    expect(view.queryByRole("button", { name: "Sessions" })).toBeNull();
+    expect(view.queryByRole("button", { name: /Move solve/ })).toBeNull();
+    expect(view.getByRole("button", { name: /Sort and filter history/i })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Change session, Timed" }));
     view.rerender(app.desktop_layout());
-    expect(overview.getAllByRole("button")).toHaveLength(3);
-    fireEvent.click(overview.getByText("11:20–11:22"));
-    view.rerender(app.desktop_layout());
+    const picker = within(view.getByRole("dialog", { name: "Sessions" }));
+    const interval = picker.getByRole("combobox", { name: /New session after/ });
+    expect(interval.value).toBe("60");
+    fireEvent.change(interval, { target: { value: "0" } });
+    expect(JSON.parse(localStorage.setting).SESSION_IDLE_MINUTES).toBe(0);
+    expect(new App().state.parse_settings.SESSION_IDLE_MINUTES).toBe(0);
+    fireEvent.click(picker.getByText("Speed"));
     expect(app.state.activeView).toBe("history");
-    expect(view.getByText("2 of 4 solves")).toBeTruthy();
-    expect(view.getAllByRole("article")).toHaveLength(2);
-    expect(view.getByText("1/2")).toBeTruthy();
-    expect(view.getByText("Success · #3")).toBeTruthy();
-    expect(view.getByText("11:22")).toBeTruthy();
-    fireEvent.click(view.getByText("11:20"));
-    expect(app.openSolveDetails).toHaveBeenCalledWith(solves[2]);
-    fireEvent.click(view.getByRole("button", { name: "All days" }));
-    expect(view.getAllByRole("article")).toHaveLength(4);
-    expect(view.getAllByRole("button", { name: /Move solve/ })).toHaveLength(4);
-    expect(app.state.activeSessionId).toBe("a");
-    expect(app.state.sessions).toBe(sessions);
-    expect(app.state.solves_stats).toBe(solves);
-    expect(persistSessionChangesToDatabase).not.toHaveBeenCalled();
-    expect(localStorage.getItem("sessionChangesPending")).toBeNull();
+    expect(app.state.historySessionMenuOpen).toBe(false);
+    expect(app.state.activeSessionId).toBe("b");
+    expect(app.state.sessions[0].solves).toBe(solves);
   });
 
   it("keeps practice separate and refreshes a focused day when its results change", () => {
@@ -2727,31 +2716,122 @@ describe("practice history, backups and statistics", () => {
     expect(view.getByText("23:59")).toBeTruthy();
   });
 
-  it("moves a solve chronologically, then undoes the move without reverting a later result edit", () => {
+  it("saves a new session and its first DNF once after an hour of inactivity, including from a compact startup preview", async () => {
     const app = createApp();
-    const [first, selected, last] = makeSolves(3, false);
-    const sessions = [
-      { id: "a", name: "Morning", solves: [selected] },
-      { id: "b", name: "Evening", solves: [first, last] },
-    ];
-    app.persistSessionStorage(sessions, "a", { skipDatabaseMirror: true });
-    app.setState({ activeView: "history", sessions, activeSessionId: "a", solves_stats: [selected] });
+    app.markAlgLibraryCommsSeen = jest.fn();
+    const date = Date.parse("2026-12-20T21:00Z");
+    const original = { id: "s", name: "21 Dec 2026", solves: [{ id: "old", date, time_solve: 60 }] };
+    const [preview] = app.buildCompactSessionStorage([original]);
+    app.sessionStorageCache = { activeSessionId: "s", sessions: [preview] };
+    const attempt = { id: "d", date: date + 3660000, DNF: true, time_solve: 40 };
+    const setting = { LOCAL_SESSION_ID: "s", ATTEMPT_ID: "d" };
+    app.saveNewAttempt(setting, attempt);
+    app.saveNewAttempt(setting, attempt);
+    await app.localDatabaseWritePromise;
+    const { sessions, activeSessionId, activeSession } = app.ensureSessionStorage();
+    expect(sessions).toEqual([preview, expect.objectContaining({ name: "21 Dec 2026 (2)", solves: [attempt] })]);
+    expect(activeSession.id).toBe(activeSessionId);
+    expect(activeSessionId).not.toBe("s");
+    expect(persistSessionChangesToDatabase.mock.calls[0][0]).toEqual([expect.objectContaining({
+      activeSessionId, deletedSessionIds: [], deletedSolveIds: [],
+      solves: [{ sessionId: activeSessionId, solve: attempt }],
+      sessions: [expect.objectContaining({ id: activeSessionId, name: "21 Dec 2026 (2)" })],
+    })]);
+  });
+
+  it("keeps local and server parser results in their new sessions without changing a later explicit selection", () => {
+    const date = Date.parse("2026-12-20T21:00Z");
+    for (const server of [false, true]) {
+      const app = createApp();
+      app.hasCloudSync = () => false;
+      app.markAlgLibraryCommsSeen = jest.fn();
+      const old = { id: 1, name: "Custom", solves: [{ id: "a", date, time_solve: 5 }] };
+      const selected = { id: "current", name: "New", solves: [] };
+      app.sessionStorageCache = { activeSessionId: selected.id, sessions: [old, selected] };
+      const result = { id: 7, date: date + 4000000, time_solve: 41, comm_stats: [] };
+      const setting = { LOCAL_SESSION_ID: 1, SESSION_ID: 3, ATTEMPT_ID: "attempt",
+        TIME_SOLVE: 41, RECORDING: { startedAt: result.date, attemptId: "attempt" } };
+      app.safelyStoreSolveResult(server ? { session: { id: 3 }, saved_solve: result } :
+        { commStats: [], moveTimeline: [], txt: "41.00" }, setting);
+      const { sessions, activeSessionId } = app.ensureSessionStorage();
+      expect(activeSessionId).toBe(selected.id);
+      expect(sessions).toHaveLength(3);
+      expect(sessions[0]).toBe(old);
+      expect(sessions[2].name).toBe("21 Dec 2026");
+      expect(sessions[2].solves[0].id).toBe(server ? 7 : "attempt");
+      if (server) expect(sessions[2]).toMatchObject({ id: 3, solves: [{ session_id: 3 }] });
+    }
+  });
+
+  it("shares the new server session between overlapping parses that captured the same old selection", async () => {
+    const app = createApp();
+    const date = Date.parse("2026-12-20T21:00Z");
+    const old = { id: 9, name: "Earlier", solves: [{ id: "a", date, time_solve: 60 }] };
+    app.sessionStorageCache = { activeSessionId: 9, sessions: [old] };
+    app.state.remoteParserAvailable = true;
+    app.hasCloudSync = () => false;
+    app.createSessionOnServer = jest.fn().mockResolvedValue({ id: 10 });
+    app.markAlgLibraryCommsSeen = jest.fn();
+    app.persistLocalDatabaseSnapshot = jest.fn();
+    const parse = (id, startedAt) => app.handle_parse_solve({
+      SESSION_ID: 9, LOCAL_SESSION_ID: 9, ATTEMPT_ID: id, SOLVE: "U", TIME_SOLVE: 12,
+      RECORDING: { attemptId: id, startedAt, warnings: [] },
+    });
+    const previousFetch = global.fetch;
+    let nextId = 20;
+    global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({
+      session: { id: 10 }, saved_solve: { id: nextId++, time_solve: 12, comm_stats: [] },
+    }) }));
+    try {
+      await Promise.all([parse("one", date + 4000000), parse("two", date + 4100000)]);
+      expect(app.createSessionOnServer).toHaveBeenCalledTimes(1);
+      expect(global.fetch.mock.calls.map(([, request]) => JSON.parse(request.body).SESSION_ID)).toEqual([10, 10]);
+      const { sessions, activeSession } = app.ensureSessionStorage();
+      expect(sessions).toHaveLength(2);
+      expect(activeSession.id).toBe(10);
+      expect(activeSession.solves.map((solve) => solve.id)).toEqual([20, 21]);
+    } finally {
+      global.fetch = previousFetch;
+    }
+  });
+
+  it("uses the original session when a PB in all-time Stats is corrected or deleted", () => {
+    const app = createApp();
+    const [best, current, dnf] = makeSolves(3, false);
+    dnf.DNF = true;
+    const sessions = [{ id: "now", name: "Current", solves: [current] },
+      { id: "old", name: "Earlier", archived: true, solves: [best, dnf] }];
+    app.persistSessionStorage(sessions, "now", { skipDatabaseMirror: true });
+    app.setState({ activeView: "stats", sessions, activeSessionId: "now", solves_stats: [current] });
+    app.openSolveDetails = jest.fn();
     const view = render(app.desktop_layout());
-    fireEvent.click(view.getByRole("button", { name: /Move solve .* to another session/ }));
+    expect(view.getByText("1/1 successful")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "All time" }));
     view.rerender(app.desktop_layout());
-    const dialog = within(view.getByRole("dialog", { name: "Move solve" }));
-    fireEvent.change(dialog.getByLabelText("Destination session"), { target: { value: "b" } });
-    fireEvent.click(dialog.getByRole("button", { name: "Move solve" }));
-    view.rerender(app.desktop_layout());
-    expect(app.state.activeSessionId).toBe("a");
-    expect(app.state.sessions[0].solves).toEqual([]);
-    expect(app.state.sessions[1].solves).toEqual([first, selected, last]);
-    const edited = { ...selected, DNF: true, dnf_reason: "Wrong Memo" };
-    app.updateActiveSessionSolves(() => [first, edited, last], "b");
-    fireEvent.click(view.getByRole("button", { name: "Undo" }));
-    expect(app.state.sessions[0].solves).toEqual([edited]);
-    expect(app.state.sessions[1].solves).toEqual([first, last]);
-    expect(app.state.undoSessionMove).toBeNull();
+    expect(view.getByText("2/3 successful")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: /Open best Total/ }));
+    expect(app.openSolveDetails).toHaveBeenCalledWith(best);
+    app.updateSolveRecord(best, (solve) => ({ ...solve, DNF: true }));
+    expect(app.state.sessions[1].solves[0].DNF).toBe(true);
+    app.updateSolveRecord(best, () => null);
+    expect(app.state.sessions[1].solves).toEqual([dnf]);
+    expect(app.state.sessions[0]).toBe(sessions[0]);
+    expect(app.state.activeSessionId).toBe("now");
+  });
+
+  it("measures splits, phase transition, TPS, algs and pauses consistently with solve details", () => {
+    const app = createApp();
+    const solve = { time_solve: 15, memo_time: 5, exe_time: 10, move_count: 4, comm_stats: [
+      { phase: "edge", alg: "R U", recog_time: 0, exec_time: 3 },
+      { phase: "corner", alg: "D F", recog_time: 2, exec_time: 5 },
+    ] };
+    expect(app.measureSolve(solve)).toEqual({
+      total: 15, memo: 5, exec: 10, edges: 3, corners: 7, tps: 0.4, algs: 2, pauses: 2,
+    });
+    expect(app.measureSolve({ ...solve, recordingContext: { warnings: ["Dropped turns"] } })).toMatchObject({
+      total: 15, edges: null, corners: null, tps: null, algs: null, pauses: null,
+    });
+    expect(app.measureSolve({ ...solve, DNF: true }).total).toBeNull();
   });
 
   it("shows the first scramble while storage opens and preserves it after startup", async () => {
@@ -2983,7 +3063,12 @@ describe("practice history, backups and statistics", () => {
     app.state.activeView = "stats";
     app.state.solves_stats = solves;
     expect(visibleValues(app, ".stats_tile")).toEqual({ Ao5: "48.00", Ao12: "44.50", Ao50: "25.50", Mean: "25.50" });
-    expect(visibleValues(app, ".breakdown_card")).toMatchObject({ "Memo Avg": "6.38", "Exec Avg": "19.13" });
+    const view = render(app.desktop_layout());
+    const rows = [...view.container.querySelectorAll(".solve_metric_table tbody tr")];
+    const means = Object.fromEntries(rows.map((row) => [
+      row.querySelector("th").textContent, row.querySelector(".solve_metric_mean").textContent,
+    ]));
+    expect(means).toMatchObject({ Memo: "6.38", Exec: "19.13" });
   });
 
   it("filters practise stats by mode and keeps all DNFs visible in recent attempts", () => {
@@ -3106,11 +3191,15 @@ describe("history result controls", () => {
     };
     const solve = { id: "result-test", date: 1, time_solve: 42.83, memo_time: 17.1, exe_time: 25.73, DNF: true, ...(practice ? { practice_type: "edges" } : {}) };
     let records = [solve];
-    app.updateActiveSessionSolves = jest.fn((update) => { records = update(records); });
+    app.sessionStorageCache = { activeSessionId: "before", sessions: [
+      { id: "before", name: "Morning", solves: records }, { id: "after", name: "Other", solves: [] },
+    ] };
+    app.persistLocalDatabaseSnapshot = jest.fn();
+    app.initialStatsFromLocalstorage = jest.fn();
     app.practiceStorageHydrated = true;
     app.practiceSolvesCache = records;
     app.persistPracticeSolves = jest.fn((solves) => { records = solves; app.practiceSolvesCache = solves; });
-    return { app, solve, records: () => records };
+    return { app, solve, records: () => practice ? records : app.sessionStorageCache.sessions[0].solves };
   };
 
   it.each([["ok", 5, false], ["plus2", 7, false], ["dnf", 5, true]])(
@@ -3122,7 +3211,7 @@ describe("history result controls", () => {
         app.state.solveScramble = "R U";
         app.handle_scramble = jest.fn();
         app.handle_onStart_timer(1000);
-        app.state.activeSessionId = "after";
+        app.activateSession("after");
         app.state.solveScramble = "F D";
         app.handle_onStop_timer(6000);
         jest.runOnlyPendingTimers();
@@ -3130,7 +3219,8 @@ describe("history result controls", () => {
         expect(records()).toHaveLength(1);
         app.updateSolveResultEditor({ result });
         await app.saveSolveResultEditor({ preventDefault: jest.fn() });
-        expect(app.updateActiveSessionSolves).toHaveBeenCalledWith(expect.any(Function), "before");
+        expect(app.ensureSessionStorage().activeSessionId).toBe("after");
+        expect(app.ensureSessionStorage().activeSession.solves).toEqual([]);
         expect(records()).toHaveLength(2);
         expect(records()[1]).toMatchObject({
           manualResult: true, scramble: "R U", memo_time: null, exe_time: null, time_solve: time, DNF: dnf,
@@ -3174,11 +3264,11 @@ describe("history result controls", () => {
   it("recovers an already scored warning-only draft once, without reopening the old dialog", async () => {
     localStorage.clear();
     const { app, records } = setup();
-    const recording = { attemptId: "draft", warnings: ["Uncertain timing"] };
+    const recording = { attemptId: "draft", startedAt: 60000, warnings: ["Uncertain timing"] };
     const setting = { ATTEMPT_ID: "draft", LOCAL_SESSION_ID: "one", SOLVE: "R", RECORDING: recording };
     const solve = { id: "draft", time_solve: 189.75, DNF: true, recordingContext: recording };
     localStorage.setItem("pendingResult", JSON.stringify({ setting, solve }));
-    app.ensureSessionStorage = () => ({ sessions: [{ id: "one", solves: records() }], activeSessionId: "one" });
+    app.sessionStorageCache = { sessions: [{ id: "one", name: "Current", solves: records() }], activeSessionId: "one" };
     app.recoverUnfinishedResults();
     await app.localDatabaseWritePromise;
     expect(app.state.solveResultEditor).toBeNull();

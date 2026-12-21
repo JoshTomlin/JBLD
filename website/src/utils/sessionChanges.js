@@ -10,7 +10,7 @@ export function getSessionChanges(previous, sessions, activeSessionId) {
     const old = oldSessions.get(sessionId);
     oldSessions.delete(sessionId);
     if (old === session) continue;
-    const { solves, solveCount, incomplete, latestSolveDate, ...metadata } = session;
+    const { solves, solveCount, incomplete, latestSolveDate, latestSolveFinish, ...metadata } = session;
     changes.sessions.push(metadata);
     if (solves === old?.solves) continue;
     const oldSolves = new Map((old?.solves || []).map((solve) => [String(solve.id), solve]));

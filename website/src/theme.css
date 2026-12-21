@@ -1325,20 +1325,6 @@ html.digital .timer_on_screen {
   display: none;
 }
 
-.nav_icon_sessions {
-  width: 16px;
-  height: 13px;
-  margin: -3px 0 0 3px;
-  border-radius: 3px;
-  transform: none;
-}
-
-.nav_icon_sessions::before {
-  inset: 2px 2px -5px -5px;
-  border-width: 0 0 2px 2px;
-  border-radius: 0 0 0 3px;
-}
-
 .nav_icon_library_explore {
   width: 15px;
   height: 15px;
@@ -1811,7 +1797,6 @@ button:hover {
   overflow-wrap: anywhere;
 }
 .drill_action_button,
-.session_create_button,
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);

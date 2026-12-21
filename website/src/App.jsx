@@ -12,8 +12,10 @@ import Timer from "./component/Timer";
 import RecordingSummary from "./component/RecordingSummary";
 import LastSolve from "./component/LastSolve";
 import Dialog from "./component/Dialog";
-import SessionDirectory, { MoveSolveDialog } from "./component/SessionDirectory";
-import { ActivityHistory, ActivitySummary } from "./component/SessionActivity";
+import SessionDirectory from "./component/SessionDirectory";
+import SolveStats from "./component/SolveStats";
+import { allSessionSolves, firstSolveName, lastSessionFinish, needsNewSession, sessionMinutes, sessionName } from "./utils/solveSessions";
+import { ActivityHistory } from "./component/SessionActivity";
 import CommLookup from "./component/CommLookup";
 import CubeAction from "./component/CubeAction";
 import SolveReplayAction from "./component/SolveReplay";
@@ -49,6 +51,7 @@ import {
   computeSessionBestStats,
   isDnfValue,
   readMeasurement,
+  successfulTime,
 } from "./utils/solveAverages";
 import { historyView, rankInHistory, sessionCsv } from "./utils/historyView";
 import { captureMove, finishRecording } from "./utils/recording";
@@ -100,7 +103,7 @@ import { historyFailure, loadHistory } from "./utils/historyStartup";
 import { applyPracticeRecovery, getPracticeRecovery } from "./utils/practiceRecovery";
 import { mergeRemoteSessions, mergeRemoteSolve, withServerRecording } from "./utils/remoteSessions";
 import { APP_LAST_COMMIT_DATE_ISO } from "./buildMeta";
-import { formatSydneyClock, formatSydneyDateKey, formatSydneyDateTime } from "./utils/sydneyTime";
+import { formatSydneyClock, formatSydneyDateKey, formatSydneyDateTime, timestampMillis } from "./utils/sydneyTime";
 
 import LZString from "lz-string";
 import "react-base-table/styles.css";
@@ -185,10 +188,8 @@ class App extends React.Component {
       sessions: [],
       activeSessionId: null,
       historySessionMenuOpen: false,
-      historyPeriod: null,
+      statsScope: "session",
       activityGap: 0,
-      sessionMove: null,
-      undoSessionMove: null,
       averages: {
         best: { time: 10000, solve: {} },
         current: "",
@@ -817,7 +818,7 @@ class App extends React.Component {
     const reviewsSaved = backup.memoReviews === undefined || writeMemoReviews(normalizeMemoReviews(backup.memoReviews));
     this.setState((state) => ({
       memoDrillRevision: state.memoDrillRevision + 1,
-      ...this.sessionStorageCache, sessionMove: null, undoSessionMove: null,
+      ...this.sessionStorageCache, historySessionMenuOpen: false,
       practiceSolves: this.practiceSolvesCache,
       ...(drill && { algReviewAttemptRecords: drill.attempts, algReviewProgress: drill.progress }),
       ...(parseSettings ? { parse_settings: parseSettings } : {}),
@@ -958,6 +959,7 @@ class App extends React.Component {
         solves: [],
         incomplete: true,
         solveCount: solves.length,
+        latestSolveFinish: latestSolve ? lastSessionFinish(session) : null,
         latestSolveDate: latestSolve
           ? latestSolve.date || latestSolve.recorded_at || latestSolve.updatedAt || null
           : null,
@@ -1088,9 +1090,7 @@ class App extends React.Component {
     }
   };
 
-  buildSessionRecord = (name, solves = []) => {
-    const timestamp = Date.now();
-
+  buildSessionRecord = (name, solves = [], timestamp = Date.now()) => {
     return {
       id: `session-${timestamp}-${Math.random().toString(36).slice(2, 8)}`,
       name,
@@ -2124,7 +2124,7 @@ class App extends React.Component {
     if (sessions.length === 0) {
       const legacySolves = this.parseJsonStorage("solves", []);
       const initialSession = this.buildSessionRecord(
-        legacySolves.length > 0 ? "Imported Session" : "Session 1",
+        legacySolves.length > 0 ? "Imported Session" : sessionName([], Date.now()),
         Array.isArray(legacySolves) ? legacySolves : []
       );
       sessions = [initialSession];
@@ -2468,7 +2468,7 @@ class App extends React.Component {
     );
   };
 
-  createSessionOnServer = async (name) => {
+  createSessionOnServer = async (name, signal) => {
     if (this.hasCloudSync()) {
       return this.buildSessionRecord(name);
     }
@@ -2484,7 +2484,7 @@ class App extends React.Component {
     };
 
     const data = await this.apiRequest("/api/sessions", {
-      method: "POST",
+      method: "POST", signal,
       body: JSON.stringify(payload),
     });
 
@@ -2537,11 +2537,7 @@ class App extends React.Component {
     this.setState({ sessions: nextSessions, activeSessionId }, this.initialStatsFromLocalstorage);
   };
 
-  setActivityGap = (activityGap) => this.setState({ activityGap, historyPeriod: null });
-
-  openHistoryPeriod = (historyPeriod) => this.setState({
-    activeView: "history", historyPeriod, historySessionMenuOpen: false,
-  });
+  setActivityGap = (activityGap) => this.setState({ activityGap });
 
   activateSession = (sessionId) => {
     const { sessions } = this.ensureSessionStorage();
@@ -2555,7 +2551,8 @@ class App extends React.Component {
     this.setState(
       {
         sessions,
-        historyPeriod: null,
+        historySessionMenuOpen: false,
+        statsScope: "session",
         activeSessionId: activeSession.id,
       },
       this.initialStatsFromLocalstorage
@@ -2572,35 +2569,9 @@ class App extends React.Component {
     this.setState({ sessions, activeSessionId }, this.initialStatsFromLocalstorage);
   };
 
-  moveSessionSolve = (solveId, from, to, undo = false) => {
-    const current = this.ensureSessionStorage();
-    const source = current.sessions.find((session) => session.id === from);
-    const target = current.sessions.find((session) => session.id === to);
-    const record = source?.solves.find((solve) => solve.id === solveId);
-    if (!record || !target || from === to || target.solves.some((solve) => solve.id === solveId)) {
-      this.setState({ sessionMove: null, undoSessionMove: null, connectionNotice: "This solve is no longer available to move." });
-      return;
-    }
-    // Keep the recording, timestamps, penalties and analysis intact. Undo
-    // moves the latest version so any intervening result edit survives.
-    const now = Date.now();
-    const sessions = current.sessions.map((session) => {
-      if (session === source) return { ...session, updatedAt: now, solves: session.solves.filter((solve) => solve !== record) };
-      if (session === target) {
-        const solves = [...session.solves, record].sort((a, b) => a.date - b.date);
-        return { ...session, updatedAt: now, solves };
-      }
-      return session;
-    });
-    this.persistSessionStorage(sessions, current.activeSessionId);
-    this.setState({
-      sessions, sessionMove: null,
-      undoSessionMove: undo ? null : { solveId, from: to, to: from, name: target.name },
-    }, this.initialStatsFromLocalstorage);
-  };
-
   startNewSession = async () => {
-    const name = `Session ${this.ensureSessionStorage().sessions.length + 1}`;
+    const name = sessionName(this.ensureSessionStorage().sessions, Date.now());
+    this.setState({ historySessionMenuOpen: false });
     let created;
     try {
       created = await this.createSessionOnServer(name);
@@ -2611,11 +2582,10 @@ class App extends React.Component {
     // Re-read after the request. Startup or another solve may have finished.
     const sessions = [...this.ensureSessionStorage().sessions, session];
     this.persistSessionStorage(sessions, session.id);
-    this.setState({ activeView: "solve", sessions, activeSessionId: session.id }, () => {
+    this.setState({ sessions, activeSessionId: session.id, statsScope: "session" }, () => {
       this.initialStatsFromLocalstorage();
-      this.handle_scramble();
       if (this.hasCloudSync()) {
-        this.syncSessionsWithCloud(session.id).catch((error) => console.warn("Cloud sync after session creation failed", error));
+        this.syncSessionsWithCloud().catch((error) => console.warn("Cloud sync after session creation failed", error));
       }
     });
   };
@@ -4205,6 +4175,12 @@ class App extends React.Component {
     return this.updateSolveRecord(this.state.selectedSolveDetails, updater, options);
   };
 
+  solveOwner = (sessions, solve) => {
+    if (!solve || solve.practice_type) return null;
+    return sessions.find((session) => session.solves.includes(solve)) ||
+      sessions.find((session) => session.solves.some((row) => this.isSameSolveRecord(row, solve)));
+  };
+
   updateSolveRecord = (selectedSolve, updater, options = {}) => {
     const { closeModal = false } = options;
     if (!selectedSolve) return;
@@ -4237,7 +4213,8 @@ class App extends React.Component {
     if (selectedSolve.practice_type) {
       this.persistPracticeSolves(updateSolves(this.practiceSolvesCache));
     } else {
-      this.updateActiveSessionSolves(updateSolves);
+      const owner = this.solveOwner(this.ensureSessionStorage().sessions, selectedSolve);
+      this.updateActiveSessionSolves(updateSolves, owner?.id);
     }
 
     if (!updated) {
@@ -4351,6 +4328,50 @@ class App extends React.Component {
     this.setState((state) => ({ solveResultEditor: { ...state.solveResultEditor, ...patch } }));
   };
 
+  attemptDestination = (setting, start) => {
+    const { sessions, activeSession, activeSessionId } = this.ensureSessionStorage();
+    // A provisional ID may have disappeared while full history was loading.
+    let target = sessions.find((row) => String(row.id) === String(setting.LOCAL_SESSION_ID)) || activeSession;
+    const minutes = setting.SESSION_IDLE_MINUTES ?? this.state.parse_settings.SESSION_IDLE_MINUTES;
+    // A second timer can start while the first result is still being parsed.
+    // Follow that rollover only while it remains the active selection.
+    if (this.lastSessionSplit?.from === target.id && this.lastSessionSplit.to === activeSessionId &&
+        needsNewSession(target, start, minutes)) {
+      target = activeSession;
+    }
+    return { sessions, activeSessionId, target, split: needsNewSession(target, start, minutes) };
+  };
+
+  appendSessionAttempt = (setting, solve, serverSession) => {
+    const start = timestampMillis(setting.RECORDING?.startedAt ?? solve.date) ?? Date.now();
+    const { sessions, activeSessionId, target, split } = this.attemptDestination(setting, start);
+    const attempt = setting.ATTEMPT_ID ?? setting.RECORDING?.attemptId;
+    // Recovery can replay a draft after its new session has already committed.
+    if (sessions.some((session) => session.solves.some((row) =>
+      (solve.id != null && String(row.id) === String(solve.id)) ||
+      (attempt && (row.id === attempt || row.recordingContext?.attemptId === attempt))))) return;
+
+    let owner = target;
+    if (split) {
+      const name = sessionName(sessions, start);
+      owner = serverSession && setting.SESSION_ID === serverSession.id && !sessions.some((s) => s.id === serverSession.id)
+        ? { ...serverSession, name } : this.buildSessionRecord(name, [], start);
+    }
+    const entry = serverSession ? { ...solve, session_id: owner.id } : solve;
+    const solves = [...owner.solves, entry];
+    if (owner.solves.length && start < timestampMillis(owner.solves[owner.solves.length - 1].date)) {
+      solves.sort((a, b) => timestampMillis(a.date) - timestampMillis(b.date));
+    }
+    const updated = { ...owner, name: firstSolveName(owner, sessions, start), solves, updatedAt: Date.now() };
+    const next = split ? [...sessions, updated] : sessions.map((session) => session === target ? updated : session);
+    // Commit the new session, first attempt and selection in one database change.
+    // Respect an explicit session switch made while a parser was running.
+    const selected = activeSessionId === target.id ? owner.id : activeSessionId;
+    if (split && selected === owner.id) this.lastSessionSplit = { from: target.id, to: owner.id };
+    this.persistSessionStorage(next, selected);
+    this.setState({ sessions: next, activeSessionId: selected }, this.initialStatsFromLocalstorage);
+  };
+
   saveNewAttempt = (setting, solve) => {
     const append = (solves, row) => solves.some((item) => item.id === row.id) ? solves : [...solves, row];
     if (setting.PRACTICE_TYPE) {
@@ -4358,7 +4379,7 @@ class App extends React.Component {
         ...solve, practice_type: setting.PRACTICE_TYPE, practice_label: this.getPracticeLabel(setting.PRACTICE_TYPE),
       }));
     } else {
-      this.updateActiveSessionSolves((solves) => append(solves, solve), setting.LOCAL_SESSION_ID);
+      this.appendSessionAttempt(setting, solve);
     }
     this.markAlgLibraryCommsSeen(solve.comm_stats, solve.date);
   };
@@ -4406,7 +4427,7 @@ class App extends React.Component {
     }
   };
 
-  renderHistorySolve = (solve, pool = [], canMove = false) => {
+  renderHistorySolve = (solve, pool = [], showDay = false) => {
     const dnf = isDnfValue(solve.DNF);
     const plusTwo = Number(solve.result_penalty) === 2;
     const rank = this.getSolveRankInSession(solve, pool);
@@ -4426,15 +4447,8 @@ class App extends React.Component {
         <button type="button" className="history_details_button" onClick={() => this.openSolveDetails(solve)}
           aria-haspopup="dialog" aria-label={`Open solve details ${label}, Memo ${memo}, Exec ${exec}, ${date}`}>
           <span className="history_split_times">{memo}<span className="history_split_bar"> | </span>{exec}</span>
-          <time title={date}>{formatSydneyClock(solve.date)}</time>
+          <time title={date}>{showDay ? formatSydneyDateTime(solve.date) : formatSydneyClock(solve.date)}</time>
         </button>
-        {canMove && solve.id && (
-          <button type="button" className="history_move" aria-label={`Move solve ${label} to another session`}
-            title="Move to another session" aria-haspopup="dialog"
-            onClick={() => this.setState({ sessionMove: { from: this.state.activeSessionId, solveId: solve.id, label, date } })}>
-            Move
-          </button>
-        )}
       </article>
     );
   };
@@ -6221,6 +6235,46 @@ class App extends React.Component {
     return assignDisplayPhases(timedRows, solve);
   };
 
+  bestRollingAverage = (solves) => {
+    if (this.rollingHistory?.solves !== solves) {
+      this.rollingHistory = { solves, time: computeSessionBestStats(solves).bao12.time };
+    }
+    return this.rollingHistory.time;
+  };
+
+  solveMeasurements = new WeakMap();
+
+  measureSolve = (solve) => {
+    if (this.solveMeasurements.has(solve)) return this.solveMeasurements.get(solve);
+    const result = {
+      total: successfulTime(solve), memo: null, exec: null, edges: null,
+      corners: null, tps: null, algs: null, pauses: null,
+    };
+    // An independently timed result can stand even if the cube dropped a turn.
+    // Do not let an incomplete reconstruction set a split or TPS record.
+    if (result.total !== null && !solve.parseError && !solve.recordingContext?.warnings?.length) {
+      result.memo = readMeasurement(solve.memo_time);
+      result.exec = readMeasurement(solve.exe_time);
+      const moves = this.getSolveMoveCountForTps(solve);
+      if (result.exec > 0 && moves > 0) result.tps = moves / result.exec;
+      const comms = Array.isArray(solve.comm_stats) ? solve.comm_stats.filter(Boolean) : [];
+      if (comms.length) {
+        const rows = this.getTimedPhaseRows(solve, comms);
+        if (rows.some((row) => row.phase && row.phase !== "unknown")) {
+          result.edges = phaseSeconds(rows.filter((row) => row.displayPhase === "edge"));
+          result.corners = phaseSeconds(rows.filter((row) => row.displayPhase === "corner"));
+        }
+        result.algs = rows.length;
+        const pauses = rows.slice(1);
+        if (pauses.length && pauses.every((row) => Number.isFinite(row.recogDuration))) {
+          result.pauses = pauses.reduce((sum, row) => sum + row.recogDuration, 0);
+        }
+      }
+    }
+    this.solveMeasurements.set(solve, result);
+    return result;
+  };
+
   formatPhaseSummary = (rows, uncertain = false) => {
     if (!rows.length) return "--";
     const seconds = phaseSeconds(rows);
@@ -6880,13 +6934,10 @@ class App extends React.Component {
   addSolveToLocalStorage = (data, setting, parseError = null) => {
     const solveStats = this.buildSolveRecord(data, setting, parseError);
 
-    this.updateActiveSessionSolves((currentSolves) =>
-      currentSolves.some((solve) => solve.id === solveStats.id) ? currentSolves : [...currentSolves, solveStats],
-      setting.LOCAL_SESSION_ID
-    );
+    this.appendSessionAttempt(setting, solveStats);
     this.markAlgLibraryCommsSeen(solveStats.comm_stats, solveStats.date);
     if (this.hasCloudSync()) {
-      this.syncSessionsWithCloud(this.state.activeSessionId).catch((error) => {
+      this.syncSessionsWithCloud().catch((error) => {
         console.warn("Cloud sync after solve save failed", error);
       });
     }
@@ -6980,31 +7031,12 @@ class App extends React.Component {
       }
 
       if (result && result.session && result.saved_solve) {
-        const normalizedSession = this.normalizeServerSession({
-          ...result.session,
-          solves: [],
-        });
-        const { sessions, activeSessionId } = this.ensureSessionStorage();
-        // The backend uses a default session for local-only IDs. Keep the
-        // attempt in the session that was active when the timer started.
-        const owner = sessions.find((session) => String(session.id) === String(setting.LOCAL_SESSION_ID))
-          || normalizedSession;
+        const serverSession = this.normalizeServerSession({ ...result.session, solves: [] });
         const normalizedSolve = withServerRecording(this.normalizeServerSolve({
-          ...result.saved_solve, session_id: owner.id, link: result.cubedb || result.saved_solve.link,
+          ...result.saved_solve, link: result.cubedb || result.saved_solve.link,
         }), setting);
-        const nextSessions = mergeRemoteSessions(sessions, [
-          { ...owner, solves: [normalizedSolve] },
-        ], { server: true });
-        const currentId = activeSessionId ?? owner.id;
-        this.persistSessionStorage(nextSessions, currentId);
+        this.appendSessionAttempt(setting, normalizedSolve, serverSession);
         this.markAlgLibraryCommsSeen(normalizedSolve.comm_stats, normalizedSolve.date);
-        this.setState(
-          {
-            sessions: nextSessions,
-            activeSessionId: currentId,
-          },
-          this.initialStatsFromLocalstorage
-        );
         return;
       }
 
@@ -7101,7 +7133,8 @@ class App extends React.Component {
       id: this.buildSolveId(),
       startedAt, sessionId: activeSessionId, practiceType, gan,
       serverSessionId: !practiceType && this.isServerSessionId(activeSessionId) ? activeSessionId : null,
-      settings: { ...parse_settings, DATE_SOLVE: formatSydneyDateTime(startedAt, { includeYear: true }) },
+      settings: { ...parse_settings, SESSION_IDLE_MINUTES: sessionMinutes(parse_settings.SESSION_IDLE_MINUTES),
+        DATE_SOLVE: formatSydneyDateTime(startedAt, { includeYear: true }) },
       plannedScramble: this.getActiveScramble(),
       scrambleType: this.getSolveScrambleTypeFromSettings(),
       firstSolveIndex: this.state.cube_moves.length,
@@ -7176,7 +7209,7 @@ class App extends React.Component {
     const next = { ...this.state.parse_settings };
     for (const [key, value] of Object.entries(settings)) {
       if (Object.prototype.hasOwnProperty.call(next, key) ||
-          ["CUBE_OREINTATION", "SCRAMBLE_TYPE", "PARITY_EDGE_PARTNER"].includes(key)) {
+          ["CUBE_OREINTATION", "SCRAMBLE_TYPE", "PARITY_EDGE_PARTNER", "SESSION_IDLE_MINUTES"].includes(key)) {
         next[key] = value;
       }
     }
@@ -7277,15 +7310,28 @@ class App extends React.Component {
   };
 
   parseRemotely = async (setting) => {
+    // Let an earlier rollover obtain its server ID before another solve uses it.
+    if (!setting.PRACTICE_MODE && this.remoteParses.size) await Promise.allSettled([...this.remoteParses]);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     try {
+      if (!setting.PRACTICE_MODE && !this.hasCloudSync()) {
+        const start = setting.RECORDING.startedAt;
+        const { sessions, target, split } = this.attemptDestination(setting, start);
+        if (split) {
+          const created = await this.createSessionOnServer(sessionName(sessions, start), controller.signal);
+          if (!created) throw new Error("Could not start a server session.");
+          setting.SESSION_ID = created.id;
+        } else if (this.isServerSessionId(target.id)) {
+          setting.SESSION_ID = target.id;
+        }
+      }
       const response = await fetch(`${this.getApiOrigin()}/parse`, {
         method: "POST",
         signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(setting, (key, value) =>
-          ["RECORDING", "ATTEMPT_ID", "LOCAL_SESSION_ID"].includes(key) ? undefined : value),
+          ["RECORDING", "ATTEMPT_ID", "LOCAL_SESSION_ID", "SESSION_IDLE_MINUTES"].includes(key) ? undefined : value),
       });
       if (!response.ok) throw new Error(`Parser returned ${response.status}`);
       const data = await response.json();
@@ -7410,7 +7456,7 @@ class App extends React.Component {
     }
 
     const preservedSetting = this.state.parse_settings;
-    const freshSession = this.buildSessionRecord("Session 1", []);
+    const freshSession = this.buildSessionRecord(sessionName([], Date.now()), []);
 
     try {
       localStorage.removeItem("sessions");
@@ -7458,7 +7504,7 @@ class App extends React.Component {
           last_scramble: null,
           lastSolveScramble: null,
           lastPracticeScramble: null,
-        sessionMove: null, undoSessionMove: null,
+        historySessionMenuOpen: false, statsScope: "session",
         sessions: [freshSession],
         activeSessionId: freshSession.id,
         solves_stats: [],
@@ -7595,10 +7641,9 @@ class App extends React.Component {
     const accuracyText = this.state.averages.success || "--";
     const ao5Text = this.formatSummaryValue(this.state.averages.ao5);
     const sessions = [...this.state.sessions].sort(
-      (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+      (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
     );
     const activeSession = this.getActiveSessionFromList(sessions, this.state.activeSessionId);
-    const activeSessionSummary = this.getSessionSummary(activeSession);
     const algLibraryCounts = Array.isArray(this.state.algLibrarySummary.counts)
       ? this.state.algLibrarySummary.counts
       : [];
@@ -7629,7 +7674,7 @@ class App extends React.Component {
       { value: "stats", label: "Stats", icon: "stats" },
       { value: "manage", label: "Manage", icon: "manage" },
     ];
-    const { recent: recentSolves, chartTimes, dnfCount, completedCount, best: bestSingle } =
+    const { recent: recentSolves, chartTimes } =
       historyView(this.state.solves_stats);
     const algLibraryGroups = Array.from(
       new Set(
@@ -7703,15 +7748,12 @@ class App extends React.Component {
     const practiceChartPath = buildChartPath(practiceChartTimes);
     const viewTitles = {
       solve: "Solve", practice: "Practise", drill: "Drill", study: "Study",
-      "alg-library": "Alg Library", history: "History", stats: "Stats", sessions: "Sessions",
+      "alg-library": "Alg Library", history: "History", stats: "Stats",
     };
     const viewTitle = viewTitles[this.state.activeView] || viewTitles.solve;
-    const selectedSolveDetailsPool =
-      this.state.selectedSolveDetails && this.state.selectedSolveDetails.practice_type
-        ? allPracticeSolves
-        : activeSession && Array.isArray(activeSession.solves)
-          ? activeSession.solves
-          : [];
+    const selectedSolveDetailsPool = this.state.selectedSolveDetails?.practice_type
+      ? allPracticeSolves
+      : this.solveOwner(sessions, this.state.selectedSolveDetails)?.solves || activeSession?.solves || [];
     const selectedSolveDetailsData = this.getSolveDetailsViewData(
       this.state.selectedSolveDetails,
       selectedSolveDetailsPool
@@ -8812,176 +8854,58 @@ class App extends React.Component {
         </section>
       );
     } else if (this.state.activeView === "history") {
-      const openSessions = sessions.filter((session) => !session.archived);
-      const undo = this.state.undoSessionMove;
+      const name = activeSession?.name || "Choose session";
       mainView = (
-        <ActivityHistory key={activeSession?.id} solves={this.state.solves_stats}
-          initialPeriod={this.state.historyPeriod} gap={this.state.activityGap} onGap={this.setActivityGap}
-          renderSolve={solve => this.renderHistorySolve(solve, this.state.solves_stats, openSessions.length > 1)}
+        <ActivityHistory key={activeSession?.id} solves={this.state.solves_stats} filterable
+          renderSolve={(solve, showDay) => this.renderHistorySolve(solve, this.state.solves_stats, showDay)}
           format={this.formatSummaryValue} totalLabel={solveCountLabel}
           empty={incompleteHistory ? "Session history is incomplete." : "No solves in this session yet."}
           title={
-            <div className="history_session_picker">
-              <button
-                type="button"
-                className="history_session_button"
-                onClick={() =>
-                  this.setState((state) => ({
-                    historySessionMenuOpen: !state.historySessionMenuOpen,
-                  }))
-                }
-                aria-expanded={this.state.historySessionMenuOpen}
-              >
-                <span>{activeSession ? activeSession.name : "No active session"}</span>
-                <span className="history_session_chevron" aria-hidden="true"></span>
-              </button>
-              {this.state.historySessionMenuOpen && (
-                <div className="history_session_menu">
-                  {openSessions.map((session) => {
-                    const summary = this.getSessionSummary(session);
-                    const isActive = activeSession && session.id === activeSession.id;
-
-                    return (
-                      <button
-                        key={session.id}
-                        type="button"
-                        className={`history_session_option ${isActive ? "history_session_option_active" : ""}`}
-                        onClick={() =>
-                          this.setState({ historySessionMenuOpen: false }, () =>
-                            this.activateSession(session.id)
-                          )
-                        }
-                      >
-                        <span>{session.name}</span>
-                        <small>{summary.count} {summary.count === 1 ? "solve" : "solves"}</small>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          }>
-          {undo && (
-            <div className="session_move_notice" role="status">
-              <span>Moved to {undo.name}</span>
-              <button type="button" onClick={() => this.moveSessionSolve(undo.solveId, undo.from, undo.to, true)}>Undo</button>
-              <button type="button" aria-label="Dismiss move notice" onClick={() => this.setState({ undoSessionMove: null })}>×</button>
-            </div>
-          )}
-          {this.state.sessionMove && <MoveSolveDialog candidate={this.state.sessionMove} sessions={openSessions}
-            onMove={this.moveSessionSolve} onClose={() => this.setState({ sessionMove: null })} />}
-        </ActivityHistory>
+            <button type="button" className="history_session_button"
+              aria-label={`Change session, ${name}`} aria-haspopup="dialog"
+              aria-expanded={this.state.historySessionMenuOpen}
+              onClick={() => this.setState({ historySessionMenuOpen: true })}>
+              <span>{name}</span>
+              <span className="history_session_chevron" aria-hidden="true" />
+            </button>
+          } />
       );
-    } else if (this.state.activeView === "stats" || this.state.activeView === "sessions") {
-      if (this.state.activeView === "stats") {
-        mainView = (
-          <section className="stats_screen view_panel">
-            <div className="stats_header">
-              <div>
-                <h2 className="secondary_title">{activeSession ? activeSession.name : "Session stats"}</h2>
-              </div>
-              <div className="section_meta">{completedCount} completed</div>
+    } else if (this.state.activeView === "stats") {
+      const allTime = this.state.statsScope === "all";
+      const scopedSolves = allTime && this.state.sessions.length
+        ? allSessionSolves(this.state.sessions) : this.state.solves_stats;
+      const { stats } = historyView(scopedSolves);
+      const bestAo12 = allTime ? this.bestRollingAverage(scopedSolves) : this.state.averages.bao12.time;
+      mainView = (
+        <section className="stats_screen view_panel">
+          <div className="stats_header">
+            <div className="insight_switch" role="group" aria-label="Stats scope">
+              <button type="button" aria-pressed={!allTime}
+                onClick={() => this.setState({ statsScope: "session" })}>Session</button>
+              <button type="button" aria-pressed={allTime}
+                onClick={() => this.setState({ statsScope: "all" })}>All time</button>
             </div>
+            <span className="section_meta">{incompleteHistory ? "Partial history" :
+              allTime ? `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"}` : activeSession?.name}</span>
+          </div>
+          <SolveStats solves={scopedSolves} onOpen={this.openSolveDetails}
+            measure={this.measureSolve} format={this.convert_sec_to_format} />
+          {scopedSolves.length > 0 && <>
             <div className="stats_grid">
-              <div className="stats_tile">
-                <span>Ao5</span>
-                <strong>{ao5Text}</strong>
-              </div>
-              <div className="stats_tile">
-                <span>Ao12</span>
-                <strong>{this.formatSummaryValue(this.state.averages.ao12)}</strong>
-              </div>
-              <div className="stats_tile">
-                <span>Ao50</span>
-                <strong>{this.formatSummaryValue(this.state.averages.ao50)}</strong>
-              </div>
-              <div className="stats_tile">
-                <span>Mean</span>
-                <strong>{this.formatSummaryValue(this.state.averages.aoAll)}</strong>
-              </div>
+              {[["Ao5", stats.ao5], ["Ao12", stats.ao12], ["Ao50", stats.ao50], ["Mean", stats.aoAll]].map(([name, value]) =>
+                <div key={name} className="stats_tile">
+                  <span>{name}</span><strong>{this.formatSummaryValue(value)}</strong>
+                </div>)}
             </div>
-            <div className="stats_breakdown_grid">
-              <div className="breakdown_card">
-                <span>Memo Avg</span>
-                <strong>{this.formatSummaryValue(this.state.averages.memo)}</strong>
-              </div>
-              <div className="breakdown_card">
-                <span>Exec Avg</span>
-                <strong>{this.formatSummaryValue(this.state.averages.exe)}</strong>
-              </div>
-              <div className="breakdown_card">
-                <span>DNFs</span>
-                <strong>{dnfCount}</strong>
-              </div>
-              <div className="breakdown_card">
-                <span>Best Ao12</span>
-                <strong>{this.formatSummaryValue(this.state.averages.bao12.time)}</strong>
-              </div>
-            </div>
-            <div className="session_best_line">
-              <span>Session best</span>
-              <strong>{bestSingle === null ? "—" : this.convert_sec_to_format(bestSingle)}</strong>
-            </div>
-             <div className="chart_card">
-               <div className="chart_card_header">
-                 <div className="chart_card_title">Session Progress</div>
-                 <div className="section_meta">{chartTimes.length ? `Last ${chartTimes.length} successful` : ""}</div>
-               </div>
-              {chartPath ? (
-                <div
-                  className="chart_canvas"
-                  role="img"
-                  aria-label={`Successful solve times from oldest to newest, starting at ${this.convert_sec_to_format(chartTimes[0])} and ending at ${this.convert_sec_to_format(chartTimes[chartTimes.length - 1])}.`}
-                >
-                  <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                    <path className="chart_grid" d="M 0 20 L 100 20 M 0 50 L 100 50 M 0 80 L 100 80" />
-                    <path className="chart_area" d={`${chartPath} L 100 100 L 0 100 Z`} />
-                    <path className="chart_line" d={chartPath} />
-                  </svg>
-                </div>
-              ) : (
-                <div className="empty_chart_state">Two successful solves needed.</div>
-              )}
-            </div>
-            <AttemptWindow solves={this.state.solves_stats} onOpen={this.openSolveDetails} />
-            <PractiseNext solves={this.state.solves_stats} observe={this.caseObservations}
-              records={this.state.algReviewAttemptRecords} onStart={this.startFocusedPractice} />
-            <CaseHistory solves={this.state.solves_stats} observe={this.caseObservations} title="Recent Comm History" />
-          </section>
-        );
-      } else {
-        const latestSessionTime = latestSolve ? this.formatSolveResultLabel(latestSolve) : "—";
-        mainView = (
-          <section className="sessions_screen view_panel">
-            <div className="section_header">
-              <div>
-                <span className="secondary_caption">{incompleteHistory ? "Active session · Partial history" : "Active session"}</span>
-                <h2 className="secondary_title">{activeSession ? activeSession.name : "3x3 BLD"}</h2>
-              </div>
-              <button type="button" className="session_create_button" onClick={this.startNewSession}>New session</button>
-            </div>
-            <dl className="session_measures">
-              <div><dt>Solves</dt><dd>{sessionCount}</dd></div>
-              <div>
-                <dt>Best time</dt>
-                <dd>{activeSessionSummary.bestSingle === null ? "—" : this.convert_sec_to_format(activeSessionSummary.bestSingle)}</dd>
-              </div>
-              <div><dt>Success</dt><dd>{activeSessionSummary.successText}</dd></div>
-              <div><dt>Memo avg</dt><dd>{this.formatSummaryValue(this.state.averages.memo)}</dd></div>
-            </dl>
-            <div className="session_latest">
-              <span>Latest{latestSolve ? <small>{formatSydneyDateTime(latestSolve.date)}</small> : null}</span>
-              <strong>{latestSessionTime}</strong>
-            </div>
-            <ActivitySummary key={activeSession?.id} solves={this.state.solves_stats}
-              gap={this.state.activityGap} onGap={this.setActivityGap}
-              onOpen={this.openHistoryPeriod} format={this.formatSummaryValue} />
-            <SessionDirectory sessions={sessions} activeId={this.state.activeSessionId}
-              getSummary={this.getSessionSummary} formatResult={this.formatSolveResultLabel}
-              onActivate={this.activateSession} onEdit={this.editSession} />
-          </section>
-        );
-      }
+            {bestAo12 !== 10000 && <div className="session_best_line">
+              <span>Best Ao12</span><strong>{this.formatSummaryValue(bestAo12)}</strong>
+            </div>}
+          </>}
+          <PractiseNext solves={scopedSolves} observe={this.caseObservations}
+            records={this.state.algReviewAttemptRecords} onStart={this.startFocusedPractice} />
+          <CaseHistory solves={scopedSolves} observe={this.caseObservations} title="Recent Comm History" />
+        </section>
+      );
     } else if (this.state.activeView === "practice") {
       const practiceTab = this.state.practiceTab || "solve";
 
@@ -9060,33 +8984,21 @@ class App extends React.Component {
                 <div className="empty_chart_state">Two successful solves needed.</div>
               )}
             </div>
-            <AttemptWindow solves={practiceSolves} onOpen={this.openSolveDetails} />
-            <PractiseNext solves={practiceSolves} observe={this.caseObservations}
-              records={this.state.algReviewAttemptRecords} onStart={this.startFocusedPractice} scope={practiceScope} />
-            <CaseHistory solves={practiceSolves} observe={this.caseObservations} title="Practise Comm History" />
-          </section>
-        );
-      } else if (practiceTab === "sessions") {
-        mainView = (
-          <section className="sessions_screen view_panel">
-            <div>
-              <span className="secondary_caption">Practise session</span>
-              <h2 className="secondary_title">Edges + corners</h2>
-            </div>
-            <dl className="session_measures">
-              <div><dt>Attempts</dt><dd>{practiceSolves.length}</dd></div>
-              <div><dt>Best time</dt><dd>{practiceBestText}</dd></div>
-              <div><dt>Success</dt><dd>{practiceAccuracyText}</dd></div>
-            </dl>
             <dl className="practice_session_rows">
-              <div><dt>Edges only</dt><dd>{practiceEdgesCount}</dd></div>
-              <div><dt>Corners only</dt><dd>{practiceCornersCount}</dd></div>
+              {practiceScope === "all" && <>
+                <div><dt>Edges only</dt><dd>{practiceEdgesCount}</dd></div>
+                <div><dt>Corners only</dt><dd>{practiceCornersCount}</dd></div>
+              </>}
               <div>
                 <dt>Latest attempt{latestPracticeSolve ? <small>{formatSydneyDateTime(latestPracticeSolve.date)}</small> : null}</dt>
                 <dd>{latestPracticeSolve ? this.formatSolveResultLabel(latestPracticeSolve) : "—"}</dd>
               </div>
               <div><dt>Current scramble type</dt><dd>{this.getPracticeLabel()}</dd></div>
             </dl>
+            <AttemptWindow solves={practiceSolves} onOpen={this.openSolveDetails} />
+            <PractiseNext solves={practiceSolves} observe={this.caseObservations}
+              records={this.state.algReviewAttemptRecords} onStart={this.startFocusedPractice} scope={practiceScope} />
+            <CaseHistory solves={practiceSolves} observe={this.caseObservations} title="Practise Comm History" />
           </section>
         );
       } else {
@@ -9338,15 +9250,6 @@ class App extends React.Component {
                   <span className="nav_icon nav_icon_stats"></span>
                   <span className="nav_label">Stats</span>
                 </button>
-                <button
-                  type="button"
-                  className="nav_item"
-                  aria-current={this.state.practiceTab === "sessions" ? "page" : undefined}
-                  onClick={() => this.setState({ practiceTab: "sessions" })}
-                >
-                  <span className="nav_icon nav_icon_sessions"></span>
-                  <span className="nav_label">Sessions</span>
-                </button>
               </nav>
             ) : this.state.activeView === "drill" ? (
               <nav className="bottom_nav" aria-label="Drill">
@@ -9398,7 +9301,7 @@ class App extends React.Component {
                   type="button"
                   className="nav_item"
                   aria-current={this.state.activeView === "history" ? "page" : undefined}
-                  onClick={() => this.openHistoryPeriod(null)}
+                  onClick={() => this.setState({ activeView: "history", historySessionMenuOpen: false })}
                 >
                   <span className="nav_icon nav_icon_history"></span>
                   <span className="nav_label">History</span>
@@ -9412,20 +9315,20 @@ class App extends React.Component {
                   <span className="nav_icon nav_icon_stats"></span>
                   <span className="nav_label">Stats</span>
                 </button>
-                <button
-                  type="button"
-                  className="nav_item"
-                  aria-current={this.state.activeView === "sessions" ? "page" : undefined}
-                  onClick={() => this.setState({ activeView: "sessions" })}
-                >
-                  <span className="nav_icon nav_icon_sessions"></span>
-                  <span className="nav_label">Sessions</span>
-                </button>
               </nav>
             )}
           </div>
         </div>
 
+        {this.state.historySessionMenuOpen && (
+          <Dialog title="Sessions" className="session_picker" onClose={() => this.setState({ historySessionMenuOpen: false })}>
+            <SessionDirectory sessions={sessions} activeId={this.state.activeSessionId}
+              getSummary={this.getSessionSummary} formatResult={this.formatSolveResultLabel}
+              onActivate={this.activateSession} onEdit={this.editSession} onNew={this.startNewSession}
+              minutes={sessionMinutes(this.state.parse_settings.SESSION_IDLE_MINUTES)}
+              onMinutes={(minutes) => this.handle_export_setting({ SESSION_IDLE_MINUTES: minutes })} />
+          </Dialog>
+        )}
         {this.state.showCommLookup && (
           <CommLookup loadEntries={this.loadAllLibraryEntries} onClose={() => this.setState({ showCommLookup: false })} />
         )}

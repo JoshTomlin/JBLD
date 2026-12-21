@@ -652,20 +652,6 @@ textarea {
   display: none;
 }
 
-.nav_icon_sessions {
-  width: 18px;
-  height: 18px;
-  transform: rotate(45deg);
-  border: 2px solid currentColor;
-}
-
-.nav_icon_sessions::before {
-  content: "";
-  position: absolute;
-  inset: 3px;
-  border: 2px solid currentColor;
-}
-
 .nav_icon_library {
   width: 20px;
   height: 20px;
@@ -783,7 +769,6 @@ textarea {
 
 .history_screen,
 .stats_screen,
-.sessions_screen,
 .drill_screen,
 .study_screen {
   display: grid;
@@ -1825,17 +1810,12 @@ textarea {
   min-height: 34px;
 }
 
-.history_session_picker {
-  position: relative;
-  min-width: 0;
-}
-
 .history_session_button {
   max-width: 100%;
-  min-height: 34px;
+  min-height: 44px;
   border: 0;
   border-radius: 8px;
-  padding: 0 28px 0 0;
+  padding: 0;
   background: transparent;
   color: var(--text-soft);
   font-family: inherit;
@@ -1867,54 +1847,10 @@ textarea {
   transform: rotate(45deg) translateY(-2px);
 }
 
-.history_session_menu {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 6px);
-  left: 0;
-  width: min(320px, calc(100vw - 64px));
-  max-height: 280px;
-  overflow: auto;
-  padding: 6px;
-  border: 1px solid rgba(115, 217, 199, 0.2);
-  border-radius: 8px;
-  background: rgba(30, 33, 37, 0.98);
-  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.32);
-}
-
-.history_session_option {
-  width: 100%;
-  min-height: 40px;
-  border: 0;
-  border-radius: 6px;
-  padding: 6px 8px;
-  background: transparent;
-  color: var(--text-dim);
-  font-family: inherit;
-  text-align: left;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-}
-
-.history_session_option span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.history_session_option small,
 .history_solve_count {
   color: var(--text-faint);
   font-size: 0.78rem;
   white-space: nowrap;
-}
-
-.history_session_option:hover,
-.history_session_option_active {
-  background: rgba(115, 217, 199, 0.16);
-  color: var(--text-soft);
 }
 
 .history_solve_row_meta {
@@ -1985,8 +1921,7 @@ textarea {
   font-weight: 600;
 }
 
-.stats_action,
-.session_create_button {
+.stats_action {
   border: 0;
   border-radius: 999px;
   background: rgba(124, 24, 50, 0.38);
@@ -2198,14 +2133,6 @@ textarea {
   display: grid;
   gap: 10px;
   text-align: center;
-}
-
-.session_create_button {
-  min-height: 44px;
-  background: linear-gradient(135deg, var(--accent-deep), var(--accent));
-  color: white;
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 .session_card {

@@ -1,6 +1,5 @@
 /* Use the page surface for related content and dividers where groups change. */
 .stats_screen.view_panel,
-.sessions_screen.view_panel,
 .drill_screen.view_panel:not(.drill_screen_active) {
   align-content: start;
   grid-template-columns: minmax(0, 1fr);
@@ -29,7 +28,6 @@
 .secondary_subtitle { font-size: 1rem; }
 
 .secondary_caption,
-.session_latest small,
 .practice_session_rows small,
 .session_choice small,
 .management_row small,
@@ -45,9 +43,7 @@
 .secondary_caption { margin-bottom: 0.25rem; }
 
 .stats_screen .stats_header,
-.sessions_screen .section_header,
-.stats_screen .chart_card_header,
-.sessions_screen .chart_card_header {
+.stats_screen .chart_card_header {
   flex-flow: row wrap;
   align-items: baseline;
   gap: 0.35rem 1rem;
@@ -117,7 +113,6 @@
 }
 
 .session_best_line,
-.session_latest,
 .practice_session_rows > div,
 .session_choice,
 .management_row {
@@ -135,7 +130,8 @@
 }
 
 .session_best_line strong { color: var(--text); }
-.session_best_line small { color: var(--accent); }
+.stats_screen .stats_header .section_meta { overflow-wrap: anywhere; }
+.stats_screen .stats_header .insight_switch button { min-height: 44px; }
 
 .stats_screen .chart_card {
   gap: 0.8rem;
@@ -173,9 +169,6 @@
 .stats_comm_metric { gap: 0.15rem; padding: 0; background: none; text-align: end; }
 .stats_comm_phase { padding: 0; background: none; color: var(--text-dim); font-size: 0.75rem; letter-spacing: 0; text-transform: capitalize; }
 
-.sessions_screen .section_header { align-items: center; }
-.sessions_screen .section_header > div { flex: 1 1 9rem; min-width: 0; }
-.sessions_screen .session_create_button,
 .drill_setup_actions .drill_start_button {
   min-height: 44px;
   color: var(--bg);
@@ -192,18 +185,15 @@
 }
 .session_measures dt { margin-bottom: 0.2rem; color: var(--text-dim); font-size: 0.8rem; font-weight: 400; }
 .session_measures dd { margin: 0; color: var(--text); font-size: 1.1rem; font-weight: 550; }
-.session_latest,
 .practice_session_rows > div {
   padding: 0.7rem 0;
   border-top: 1px solid var(--line);
   color: var(--text-soft);
 }
-.session_latest small,
 .practice_session_rows small { margin-top: 0.15rem; }
 .practice_session_rows { margin: 0; }
 .practice_session_rows dt { font-weight: 400; }
 .practice_session_rows dd { margin: 0; font-weight: 550; }
-.session_directory .chart_card_header { margin-bottom: 0.4rem; }
 .session_choice,
 .management_row {
   width: 100%;

@@ -4,7 +4,7 @@ import { formatSydneyDateKey, timestampMillis } from "./sydneyTime";
 const minute = 60000;
 const activities = new WeakMap();
 
-function finishTime(solve, start) {
+export function finishTime(solve, start) {
   const recording = solve.recordingContext;
   for (const value of [recording?.finishedAt, recording?.stoppedAt]) {
     const finish = timestampMillis(value);

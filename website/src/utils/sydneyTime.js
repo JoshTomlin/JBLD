@@ -34,6 +34,13 @@ export function formatSydneyClock(value) {
   return date ? clockFormatter.format(date) : "--";
 }
 
+export function formatSydneyDate(value) {
+  const date = asDate(value);
+  if (!date) return "";
+  const { day, month, year } = parts(dayFormatter, date);
+  return `${day} ${month} ${year}`;
+}
+
 export function formatSydneyDay(value) {
   const date = asDate(value);
   if (!date) return "--";

@@ -1,25 +1,74 @@
-.session_directory_row,
-.session_move_notice {
+.app_dialog.session_picker {
+  max-width: 28rem;
+  padding: 0.5rem 1.25rem max(0.5rem, env(safe-area-inset-bottom));
+  color-scheme: dark;
+  background: var(--bg-soft);
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.session_picker::-webkit-scrollbar { display: none; }
+.session_picker .dialog_heading {
+  position: sticky;
+  top: -0.5rem;
+  z-index: 1;
+  margin: 0 -0.6rem 0 0;
+  background: var(--bg-soft);
+}
+.session_picker .session_directory { padding-top: 0; }
+.session_picker_actions,
+.session_interval,
+.session_directory_row {
   display: flex;
   align-items: center;
-  gap: 0.85rem;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
-.session_directory_row + .session_directory_row,
+.session_picker_actions, .session_interval { min-height: 44px; flex-wrap: wrap; }
+.session_interval { margin: 0; color: var(--text-soft); font-size: 0.925rem; }
+.session_directory_row,
 .session_archives { border-top: 1px solid var(--line); }
-.session_directory_row .session_choice { min-width: 0; }
+.session_directory_row .session_choice {
+  min-width: 0;
+  padding-block: 0.55rem;
+  gap: 0.5rem;
+  font-size: 1rem;
+}
+.session_identity {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+}
+.session_identity time {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.82rem;
+}
+.session_directory_row .session_choice_status { white-space: nowrap; }
 .session_directory_row .session_tags { color: var(--accent); }
-.session_edit,
-.session_move_notice button,
-.history_record .history_move {
+.session_directory select,
+.session_new,
+.session_edit {
   min-height: 44px;
   min-width: 44px;
   padding: 0;
   background: none;
   border: 0;
   color: var(--accent);
-  font-size: 0.85rem;
+  font-size: 0.9rem;
+  cursor: pointer;
 }
-.session_archives summary { padding-block: 0.8rem; color: var(--text-soft); }
+.session_new { display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; }
+.session_directory select {
+  max-width: 100%;
+  field-sizing: content;
+  text-overflow: ellipsis;
+  text-align: end;
+}
+.session_directory .session_tag_filter { max-width: 50%; }
+.session_directory option { background: var(--panel); color: var(--text); }
+.session_edit { text-align: end; }
+.session_archives summary { padding-block: 0.75rem; color: var(--text-soft); cursor: pointer; }
 .session_form,
 .session_form label {
   display: grid;
@@ -29,11 +78,8 @@
   color: var(--text);
 }
 .session_form { gap: 1rem; }
-.session_form p { margin: 0; color: var(--text-soft); }
 .session_form small { color: var(--text-dim); }
-.session_form input:not([type="checkbox"]),
-.session_form select,
-.session_tag_filter {
+.session_form input:not([type="checkbox"]) {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -44,7 +90,6 @@
   color: var(--text);
   font-size: 1rem;
 }
-.session_tag_filter { margin-block: 0.3rem; font-size: 0.9rem; }
 .session_form .session_archive { display: flex; gap: 0.5rem; align-items: center; }
 .session_archive input { accent-color: var(--accent); width: 1rem; height: 1rem; }
 .session_form button[type="submit"] {
@@ -56,19 +101,13 @@
   font-weight: 600;
 }
 .session_form button:disabled { opacity: 0.5; }
-.history_record .history_move {
-  position: relative;
-  z-index: 1;
-  grid-area: 1 / 3 / span 2;
-  color: var(--text-dim);
+@media (max-width: 520px) {
+  .app_dialog.session_picker {
+    width: 100%;
+    max-width: none;
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
+    margin: auto 0 0;
+    border-radius: 16px 16px 0 0;
+    border-width: 1px 0 0;
+  }
 }
-.history_record .history_move:hover { color: var(--accent); }
-.session_move_notice {
-  position: sticky;
-  z-index: 2;
-  top: 0;
-  background: var(--panel);
-  padding: 0 0.75rem;
-  font-size: 0.9rem;
-}
-.session_move_notice span { margin-inline-end: auto; overflow-wrap: anywhere; }

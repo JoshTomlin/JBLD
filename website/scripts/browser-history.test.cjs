@@ -77,6 +77,37 @@ test("closing a second JBLD window cannot roll back a solve from the first windo
   assert.deepEqual(await history(await open(context)), both);
 });
 
+test("an idle rollover saves its first solve, selection and all-time accuracy across a restart", async (t) => {
+  const context = await isolatedProfile(t);
+  const first = await context.newPage();
+  await first.addInitScript(() => {
+    const date = Date.now() - 2 * 3600000;
+    const result = { id: "earlier", date, time_solve: 60, DNF: true, comm_stats: [], move_timeline: [] };
+    localStorage.sessions = JSON.stringify([
+      { id: "start", name: "Morning", createdAt: date, updatedAt: date, solves: [result] },
+    ]);
+    localStorage.activeSessionId = JSON.stringify("start");
+  });
+  await first.goto(url);
+  assert.deepEqual(await history(first), ["earlier"]);
+  const saved = await record(first);
+  assert.equal(saved.length, 2);
+  await first.close();
+
+  const reopened = await open(context);
+  assert.deepEqual(await history(reopened), saved);
+  const { sessions, activeSessionId } = await reopened.evaluate(() => window.jbldDbDebug.loadDataset());
+  assert.equal(sessions.length, 2);
+  const active = sessions.find((s) => s.id === activeSessionId);
+  assert.notEqual(active.id, "start");
+  assert.equal(active.solves.length, 1);
+  assert.equal(sessions.find((s) => s.id === "start").solves[0].id, "earlier");
+  await reopened.getByRole("button", { name: "Stats", exact: true }).click();
+  await reopened.locator(".solve_accuracy").getByText("1/1 successful").waitFor();
+  await reopened.getByRole("button", { name: "All time", exact: true }).click();
+  await reopened.locator(".solve_accuracy").getByText("1/2 successful").waitFor();
+});
+
 test("standalone recovery copies only JBLD data without starting the app or changing storage", async (t) => {
   const context = await isolatedProfile(t);
   const page = await context.newPage();
