@@ -6319,11 +6319,14 @@ class App extends React.Component {
       total: successfulTime(solve), memo: null, exec: null, edges: null,
       corners: null, tps: null, algs: null, pauses: null,
     };
-    // An independently timed result can stand even if the cube dropped a turn.
-    // Do not let an incomplete reconstruction set a split or TPS record.
-    if (result.total !== null && !solve.parseError && !solve.recordingContext?.warnings?.length) {
+    // Saved timer splits survive a failed reconstruction or a recovered turn.
+    // Manual recordings only time the total, even if older records contain zeros.
+    const timed = result.total !== null && !solve.manualResult && solve.recordingContext?.parserVersion !== "manual-v1";
+    if (timed) {
       result.memo = readMeasurement(solve.memo_time);
       result.exec = readMeasurement(solve.exe_time);
+    }
+    if (timed && !solve.parseError && !solve.recordingContext?.warnings?.length) {
       const moves = this.getSolveMoveCountForTps(solve);
       if (result.exec > 0 && moves > 0) result.tps = moves / result.exec;
       const comms = Array.isArray(solve.comm_stats) ? solve.comm_stats.filter(Boolean) : [];

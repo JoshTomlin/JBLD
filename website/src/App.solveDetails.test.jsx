@@ -2894,9 +2894,34 @@ describe("practice history, backups and statistics", () => {
       total: 15, memo: 5, exec: 10, edges: 3, corners: 7, tps: 0.4, algs: 2, pauses: 2,
     });
     expect(app.measureSolve({ ...solve, recordingContext: { warnings: ["Dropped turns"] } })).toMatchObject({
-      total: 15, edges: null, corners: null, tps: null, algs: null, pauses: null,
+      total: 15, memo: 5, exec: 10, edges: null, corners: null, tps: null, algs: null, pauses: null,
     });
-    expect(app.measureSolve({ ...solve, DNF: true }).total).toBeNull();
+    expect(app.measureSolve({ ...solve, parseError: true, memo_time: 0, exe_time: 15 })).toMatchObject({
+      total: 15, memo: 0, exec: 15, edges: null, corners: null, tps: null, algs: null, pauses: null,
+    });
+    expect(app.measureSolve({ ...solve, memo_time: null })).toMatchObject({ memo: null, exec: 10 });
+    for (const manual of [{ manualResult: true }, { recordingContext: { parserVersion: "manual-v1" } }]) {
+      expect(app.measureSolve({ ...solve, ...manual, memo_time: 0, exe_time: 15 })).toMatchObject({
+        total: 15, memo: null, exec: null,
+      });
+    }
+    expect(app.measureSolve({ ...solve, DNF: true })).toMatchObject({ total: null, memo: null, exec: null });
+  });
+
+  it("shows saved splits in Best solves and averages when every solve has a cube warning", () => {
+    const app = createApp();
+    const solves = makeSolves(3, false).map((solve, i) => ({
+      ...solve, DNF: i === 0, recordingContext: { warnings: ["Recovered turn"] },
+    }));
+    app.setState({ activeView: "stats", solves_stats: solves });
+    const view = render(app.desktop_layout());
+    const cells = (row) => Array.from(row.children, (cell) => cell.textContent);
+    const best = view.container.querySelectorAll(".solve_ranked button");
+    expect(best).toHaveLength(2);
+    expect(cells(best[0]).slice(2)).toEqual(["0.50", "1.50", "2.00"]);
+    const metrics = Array.from(view.container.querySelectorAll(".solve_metric_table tbody tr"), cells);
+    expect(metrics).toContainEqual(["Memo", "2", "0.63", "0.50"]);
+    expect(metrics).toContainEqual(["Exec", "2", "1.88", "1.50"]);
   });
 
   it("shows the first scramble while storage opens and preserves it after startup", async () => {
