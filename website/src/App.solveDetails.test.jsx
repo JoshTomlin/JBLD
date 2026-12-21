@@ -902,12 +902,16 @@ describe("solve details view data", () => {
     });
 
     Object.assign(app.state.solveRecommendation, {
-      flips: ["E Flip"], twists: ["F Twist"], parity: { target: "R", label: "R Parity" }, solved: false,
+      flips: ["E Flip"], twists: ["F Twist"], parity: { target: "N", edgePartner: "UR" }, solved: false,
     });
     view.rerender(app.desktop_layout());
-    for (const value of ["E Flip", "F Twist", "R", "Incomplete trace"]) {
+    for (const value of ["E Flip", "F Twist", "N", "Incomplete trace"]) {
       expect(recommendation.getByText(value)).toBeTruthy();
     }
+    expect(recommendation.queryByText(/UF ↔ UR/)).toBeNull();
+    app.state.solveRecommendation.parity.edgePartner = "UB";
+    view.rerender(app.desktop_layout());
+    expect(recommendation.getByText("N · UF ↔ UB")).toBeTruthy();
   });
 
   it("passes cycle-break overrides into the recommendation builder", () => {

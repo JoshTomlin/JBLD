@@ -214,7 +214,18 @@ function splitCompactToken(token) {
   return [normalized];
 }
 
-function parseTargetsFromComment(comment, options = {}) {
+function splitParityToken(token) {
+  if (token.length !== 3 && token.length !== 6) return splitCompactToken(token);
+  // Reid and scheme names may swap the last two faces (URB / UBR).
+  const name = token.toUpperCase();
+  const stickers = name.length === 6 ? [name.slice(0, 3), name.slice(3)] : [name];
+  return stickers.map((sticker) => {
+    const alias = sticker[0] + sticker[2] + sticker[1];
+    return cornerStickers.has(alias) ? alias : sticker;
+  });
+}
+
+function parseTargetsFromComment(comment, options = {}, phase = "unknown") {
   if (!comment) {
     return {
       bufferTarget: null,
@@ -233,30 +244,32 @@ function parseTargetsFromComment(comment, options = {}) {
     .trim();
 
   const lower = cleaned.toLowerCase();
-  const cornerBuffer = toCanonicalSticker((options.cornerBuffer || "UFR").toUpperCase());
-  const cornerBufferLetter = mapStickerToLetter(cornerBuffer);
+  const isParity = phase === "parity" || lower.includes("parity");
   const specialType = lower.includes("flip")
     ? "flip"
     : lower.includes("twist") || lower.includes("rotation")
       ? "rotation"
       : null;
 
-  const pieces = cleaned
+  const tokens = cleaned
     .split(/[\s:/>|-]+/)
     .map((token) => token.trim())
     .filter(Boolean)
-    .flatMap(splitCompactToken)
-    .map(toCanonicalSticker)
-    .filter((token) => !/^(FLIP|TWIST|ROTATION|PARITY)$/i.test(token));
+    .filter((token) => !/^(FLIP|TWIST|ROTATION|PARITY)$/i.test(token))
+    .flatMap(isParity ? splitParityToken : splitCompactToken);
 
-  if (lower.includes("parity")) {
-    const cornerPieces = pieces.filter((token) => cornerStickers.has(token));
-    const edgePieces = pieces.filter((token) => edgeStickers.has(token));
-    const parityTarget =
-      cornerPieces.find((token) => token !== cornerBuffer && token !== cornerBufferLetter) ||
-      cornerPieces[1] ||
-      cornerPieces[0] ||
-      null;
+  if (isParity) {
+    // Flask writes edge and corner pairs (CB CN), while local text names just N.
+    // Keep the leading face on sticker targets: RBU and UBR are different cases.
+    const letters = tokens.filter((token) => /^[A-Z]$/.test(token));
+    const edgePieces = letters.length === 4 ? letters.slice(0, 2)
+      : tokens.filter((token) => edgeStickers.has(token));
+    const cornerPieces = letters.length ? letters.slice(-2)
+      : tokens.filter((token) => cornerStickers.has(token));
+    const cornerBuffer = (options.cornerBuffer || "UFR").toUpperCase();
+    const parityTarget = letters.length
+      ? letters[letters.length - 1]
+      : cornerPieces.find((token) => !isSamePiece(token, cornerBuffer)) || cornerPieces[0];
     return {
       bufferTarget: null,
       targetA: edgePieces.join("") || null,
@@ -266,6 +279,7 @@ function parseTargetsFromComment(comment, options = {}) {
     };
   }
 
+  const pieces = tokens.map(toCanonicalSticker);
   return {
     bufferTarget: pieces.length >= 3 && !specialType ? pieces[0] : null,
     targetA: specialType ? pieces[0] || null : pieces.length >= 3 ? pieces[1] : pieces[0] || null,
@@ -276,6 +290,7 @@ function parseTargetsFromComment(comment, options = {}) {
 }
 
 function inferPhase(explicitPhase, targets) {
+  if (targets.specialType === "parity") return "parity";
   const normalizedExplicit = normalizePhase(explicitPhase);
   if (normalizedExplicit !== "unknown") {
     return normalizedExplicit;
@@ -286,9 +301,6 @@ function inferPhase(explicitPhase, targets) {
   }
   if (targets.specialType === "rotation") {
     return "corner";
-  }
-  if (targets.specialType === "parity" || targets.display.toLowerCase().endsWith("parity")) {
-    return "parity";
   }
   if (targets.targetA && edgeStickers.has(targets.targetA)) {
     return "edge";
@@ -342,7 +354,7 @@ export function parseSolve(solveText, options = {}) {
       return;
     }
 
-    const normalizedHeader = trimmed.toLowerCase();
+    const normalizedHeader = trimmed.replace(/^\/\/\s*/, "").toLowerCase();
     if (descriptionWords.has(normalizedHeader)) {
       currentPhase = normalizedHeader;
       return;
@@ -366,7 +378,7 @@ export function parseSolve(solveText, options = {}) {
 
     const algorithm = parseRotationAndSlice(body);
     const simplified = normalizeAlgorithmText(algorithm);
-    const targets = parseTargetsFromComment(comment, options);
+    const targets = parseTargetsFromComment(comment, options, currentPhase);
     const phase = inferPhase(currentPhase, targets);
     const moveCount = countAlgorithmMoves(simplified);
 
@@ -421,7 +433,7 @@ export function parseSolve(solveText, options = {}) {
 function targetsToParseText(comm, options = {}) {
   if (comm.special_type === "parity") {
     return comm.comment && comm.comment.trim()
-      ? parseTargetsFromComment(comm.comment, options).display
+      ? parseTargetsFromComment(comm.comment, options, comm.phase).display
       : "Parity";
   }
   if (comm.special_type === "flip" || comm.special_type === "rotation") {

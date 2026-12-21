@@ -3,6 +3,7 @@
 import copy
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from DB_LOGS import (
     calc_pauses,
@@ -12,6 +13,13 @@ from DB_LOGS import (
     solve_length,
     total_algs,
 )
+
+# Row serialization doesn't need a PostgreSQL driver in the offline test run.
+with patch.dict("sys.modules", {
+    "psycopg2": SimpleNamespace(),
+    "psycopg2.extras": SimpleNamespace(Json=None, RealDictCursor=None),
+}):
+    from solve_store import flatten_comm_rows
 
 
 def parser_rows(*cases):
@@ -104,3 +112,23 @@ class SolveMetricsTests(unittest.TestCase):
         self.assertEqual(4, solve_length(legacy))
         self.assertEqual(1, total_algs(legacy))
         self.assertEqual(1.7, calc_pauses(legacy))
+
+    def test_parity_rows_keep_the_corner_target_in_both_metadata_formats(self):
+        for comm in (["UF", "UR", "UFR", "RBU"], list("CBCN"), list("CBCB")):
+            original = process_solve_stats(parser_rows(("parity", comm)))
+            for metadata in (original, {"parity": original["parity"]}):
+                with self.subTest(comm=comm, legacy="comm_events" not in metadata):
+                    row, = flatten_comm_rows(metadata)
+                    self.assertEqual(comm[3], row["target_b"])
+                    self.assertEqual(comm, metadata["parity"]["comm"])
+
+    def test_parity_rows_use_recorded_buffers_and_leave_other_orders_alone(self):
+        cube = SimpleNamespace(buffer_ed=2, buffer_cor=9, dict_stickers={2: "UB", 9: "UFR"},
+                               parse_to_lp=True, dict_lp={"UB": "A", "UFR": "K"})
+        for comm, expected in [("ABKN", "N"), ("KNBD", "B"), ("CBCN", "C"), ("ABK", "K")]:
+            with self.subTest(comm=comm):
+                row, = flatten_comm_rows({"parity": {"comm": list(comm)}}, cube)
+                self.assertEqual(expected, row["target_b"])
+        cube.parse_to_lp = False
+        row, = flatten_comm_rows({"parity": {"comm": ["UFR", "RBU", "UR", "UL"]}}, cube)
+        self.assertEqual("UR", row["target_b"])

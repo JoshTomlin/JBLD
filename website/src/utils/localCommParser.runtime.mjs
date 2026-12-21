@@ -640,9 +640,11 @@ function detectNonBufferSpecialCase(lastSolvedPieces) {
   return null;
 }
 
-function findStickerDestination(lastSolvedPieces, sticker) {
+function findStickerDestination(lastSolvedPieces, slot) {
+  const sticker = lastSolvedPieces[slot]?.[0];
+  if (!sticker) return null;
   return (
-    Object.keys(lastSolvedPieces).find((key) => lastSolvedPieces[key]?.[0] === sticker) || null
+    Object.keys(lastSolvedPieces).find((key) => lastSolvedPieces[key][1] === sticker) || null
   );
 }
 
@@ -652,10 +654,11 @@ function detectParityCase(lastSolvedPieces, buffers) {
     return null;
   }
 
-  const cornerBufferSticker = pickCornerTwistLabelSticker(buffers.cornerBuffer);
-  const parityLabelToken = cornerBufferSticker
-    ? toCanonicalStickerName(findStickerDestination(lastSolvedPieces, cornerBufferSticker))
-    : null;
+  const cornerBuffer = Object.keys(lastSolvedPieces).find((key) =>
+    toCanonicalStickerName(key) === toCanonicalStickerName(buffers.cornerBuffer));
+  const parityLabelToken = toCanonicalStickerName(
+    findStickerDestination(lastSolvedPieces, cornerBuffer)
+  );
 
   return {
     comm: [

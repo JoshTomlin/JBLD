@@ -1,6 +1,7 @@
 import { Move } from "cubing/alg";
 import { KPuzzle } from "cubing/kpuzzle";
 import { experimentalCube3x3x3KPuzzle } from "cubing/puzzles";
+import { DEFAULT_LETTER_PAIRS } from "./letterScheme.js";
 
 const cubeDefinition = experimentalCube3x3x3KPuzzle;
 const rotationMoves = new Set(["x", "x'", "x2", "y", "y'", "y2", "z", "z'", "z2"]);
@@ -790,9 +791,13 @@ function detectNonBufferSpecialCase(lastSolvedPieces, buffers = {}) {
   return null;
 }
 
-function findStickerDestination(lastSolvedPieces, sticker) {
+function findStickerDestination(lastSolvedPieces, slot) {
+  // Slots are fixed. Follow the sticker that occupied the buffer before
+  // this comm, even if the buffer's home piece is somewhere else.
+  const sticker = lastSolvedPieces[slot]?.[0];
+  if (!sticker) return null;
   return (
-    Object.keys(lastSolvedPieces).find((key) => lastSolvedPieces[key]?.[0] === sticker) || null
+    Object.keys(lastSolvedPieces).find((key) => lastSolvedPieces[key][1] === sticker) || null
   );
 }
 
@@ -802,10 +807,9 @@ function detectParityCase(lastSolvedPieces, buffers) {
     return null;
   }
 
-  const cornerBufferSticker = pickCornerTwistLabelSticker(buffers.cornerBuffer);
-  const parityLabelToken = cornerBufferSticker
-    ? toCanonicalStickerName(findStickerDestination(lastSolvedPieces, cornerBufferSticker))
-    : null;
+  const parityLabelToken = toCanonicalStickerName(
+    findStickerDestination(lastSolvedPieces, buffers.cornerBuffer)
+  );
 
   return {
     comm: [
@@ -1302,6 +1306,60 @@ function rotateStateTokens(state, rotationSequence) {
   cube.state = cloneCubeState(state);
   splitMoves(rotationSequence).forEach((move) => applyMove(cube, move));
   return stateToSlotTokens(cube.state);
+}
+
+// Older recordings can have the right two cubies but the wrong sticker, even
+// when parity_target_sticker is populated. Replaying just this comm on a solved
+// cube gives its permutation independently of the scramble or recommendation.
+function readRecordedParity(row, settings = {}) {
+  if (!Array.isArray(row.raw_comm) || row.raw_comm.length !== 4 || typeof row.alg !== "string") {
+    return row;
+  }
+  try {
+    const cube = new KPuzzle(cubeDefinition);
+    const moves = splitMoves(row.alg);
+    moves.forEach((move) => applyMove(cube, move));
+    const buffers = {
+      edgeBuffer: settings.EDGES_BUFFER || "UF",
+      cornerBuffer: settings.CORNER_BUFFER || "UFR",
+    };
+    // Saved slice notation can leave an implicit cube rotation. Use the same
+    // orientation check as live parsing, restricted to this one known span.
+    const { parsed, lastSolvedPieces: delta } = evaluateCommWindow({
+      variants: new Map([["", stateToSlotTokens(cube.state)]]),
+      currentState: cube.state, referenceTokens: stickerIdentityOrder, buffers,
+      startIndex: 1, endIndex: moves.length,
+    });
+    const target = parsed.parityLabelToken;
+    if (!target || !parsed.comm.every((token, index) => token === row.raw_comm[index])) return row;
+    // Only repair a verified swap of the same recorded pieces.
+    if (!Object.entries(delta).every(([slot, [, incoming]]) => delta[incoming]?.[1] === slot)) return row;
+
+    const letters = settings.LETTER_PAIRS_DICT ? JSON.parse(settings.LETTER_PAIRS_DICT) : DEFAULT_LETTER_PAIRS;
+    const useLetters = settings.PARSE_TO_LETTER_PAIR ?? /^[A-Z] Parity$/i.test(row.parse_text);
+    const display = buildCommentDisplay(parsed.comm, parsed.pieceType, useLetters, letters, buffers, target);
+    if (!settings.LETTER_PAIRS_DICT && row.target_b && row.target_b !== display.targetB) return row;
+    if (target === row.parity_target_sticker && display.parseText === row.parse_text) return row;
+    return { ...row, parity_target_sticker: target, parse_text: display.parseText };
+  } catch (_error) {
+    // A partial import or unrecognised notation must still be viewable.
+    return row;
+  }
+}
+
+const recordedCommCache = new WeakMap();
+
+export function getSolveCommStats(solve) {
+  const rows = solve?.comm_stats;
+  if (!Array.isArray(rows)) return [];
+  const settings = solve.recordingContext?.settings;
+  const cached = recordedCommCache.get(rows);
+  if (cached && cached.settings === settings) return cached.result;
+  const result = rows.some((row) => row?.phase === "parity")
+    ? rows.map((row) => row?.phase === "parity" ? readRecordedParity(row, settings) : row)
+    : rows;
+  recordedCommCache.set(rows, { settings, result });
+  return result;
 }
 
 function isSolvedState(state) {

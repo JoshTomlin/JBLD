@@ -99,18 +99,36 @@ def ensure_schema(conn):
     conn.commit()
 
 
-def serialize_comm_entry(entry, phase, index):
+def _has_parity_buffers(comm, cube):
+    # The parser puts corners first if the edge buffer didn't move. Only
+    # interpret the fourth token as the target when both buffers line up.
+    if len(comm) != 4 or not all(comm):
+        return False
+    buffers = (comm[0], comm[2])
+    if cube is None:
+        return buffers in (("UF", "UFR"), ("C", "C"))
+    edge = cube.dict_stickers.get(cube.buffer_ed)
+    corner = cube.dict_stickers.get(cube.buffer_cor)
+    if cube.parse_to_lp:
+        edge, corner = cube.dict_lp.get(edge), cube.dict_lp.get(corner)
+    return buffers == (edge, corner)
+
+
+def serialize_comm_entry(entry, phase, index, cube=None):
     comm = entry.get("comm") or ["", "", ""]
     special_type = None
     if len(comm) > 2 and comm[2] in ("flip", "twist"):
         special_type = comm[2]
+    target_b = comm[2] if len(comm) > 2 else None
+    if phase == "parity" and _has_parity_buffers(comm, cube):
+        target_b = comm[3]
 
     return {
         "comm_index": index,
         "comm_phase": phase,
         "buffer_target": comm[0] if len(comm) > 0 else None,
         "target_a": comm[1] if len(comm) > 1 else None,
-        "target_b": comm[2] if len(comm) > 2 else None,
+        "target_b": target_b,
         "special_type": special_type,
         "piece_type": phase,
         "recog_time": entry.get("recog"),
@@ -120,10 +138,10 @@ def serialize_comm_entry(entry, phase, index):
     }
 
 
-def flatten_comm_rows(metadata):
+def flatten_comm_rows(metadata, cube=None):
     if metadata.get("comm_events"):
         return [
-            serialize_comm_entry(entry, entry.get("phase") or entry.get("piece_type") or "unknown", index + 1)
+            serialize_comm_entry(entry, entry.get("phase") or entry.get("piece_type") or "unknown", index + 1, cube)
             for index, entry in enumerate(metadata["comm_events"])
         ]
 
@@ -140,7 +158,7 @@ def flatten_comm_rows(metadata):
 
     if metadata.get("parity"):
         index += 1
-        comm_rows.append(serialize_comm_entry(metadata["parity"], "parity", index))
+        comm_rows.append(serialize_comm_entry(metadata["parity"], "parity", index, cube))
 
     return comm_rows
 
@@ -442,7 +460,7 @@ def save_parsed_solve(post_data, cube, parsed_response):
             )
             solve_row = cur.fetchone()
 
-            comm_rows = flatten_comm_rows(metadata)
+            comm_rows = flatten_comm_rows(metadata, cube)
             for comm in comm_rows:
                 cur.execute(
                     """

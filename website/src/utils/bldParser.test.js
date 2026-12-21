@@ -146,4 +146,40 @@ describe("bldParser", () => {
       })
     );
   });
+
+  it.each([
+    ["N Parity", null, "N", "N Parity"],
+    ["N-Parity", null, "N", "N Parity"],
+    ["parity CB CN", "CB", "CN", "N Parity"],
+    ["parity UFUR UFRRBU", "UFUR", "UFRRBU", "RBU Parity"],
+    ["parity UFUR UFRRUB", "UFUR", "UFRRBU", "RBU Parity"],
+    ["parity UF UR UFR URB", "UFUR", "UFRUBR", "UBR Parity"],
+    ["parity UF UR UFR BUR", "UFUR", "UFRBUR", "BUR Parity"],
+  ])("preserves the directed parity label in %s", (comment, edgePair, cornerPair, label) => {
+    const result = parseSolve(`R U // ${comment}  22/89  4.8`);
+    expect(result.commStats[0]).toMatchObject({
+      phase: "parity", special_type: "parity",
+      target_a: edgePair, target_b: cornerPair, parse_text: label,
+    });
+  });
+
+  it("reads Flask phase comments and keeps the edge letter out of the parity label", () => {
+    const result = parseSolve([
+      "//corners",
+      "U // CN",
+      "R // N Parity",
+      "// parity",
+      "F U // N",
+      "L U // CB CN  22/89  4.8",
+      "//edges",
+      "F // CN",
+    ].join("\n"));
+    expect(result.commStats.map((row) => [row.phase, row.parse_text])).toEqual([
+      ["corner", "CN"],
+      ["parity", "N Parity"],
+      ["parity", "N Parity"],
+      ["parity", "N Parity"],
+      ["edge", "CN"],
+    ]);
+  });
 });

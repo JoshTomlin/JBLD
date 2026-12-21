@@ -37,7 +37,7 @@ import { LIBRARY_PREFERENCES_KEY, normalizeLibraryPreferences, normalizeLibraryF
 import { applySolveResult, getSolveResult, parseDnfReason, formatDnfReason } from "./utils/solveResult";
 import { Helmet } from "react-helmet";
 import { buildSolveAnalysis } from "./utils/bldParser";
-import { buildLocalCommAnalysis, getOrientationData, orientationRotationSequences, normalizeForOrientation } from "./utils/localCommParser";
+import { buildLocalCommAnalysis, getOrientationData, getSolveCommStats, orientationRotationSequences, normalizeForOrientation } from "./utils/localCommParser";
 import { buildLocalSolveResult } from "./utils/localSolveParser";
 import { drillBackup, readSolveBackup } from "./utils/solveBackup";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
@@ -1280,7 +1280,7 @@ class App extends React.Component {
   buildRecentAlgLibraryMatches = async (recentSolves = []) => {
     const refs = new Map();
     for (const solve of recentSolves) {
-      for (const comm of Array.isArray(solve?.comm_stats) ? solve.comm_stats : []) {
+      for (const comm of getSolveCommStats(solve)) {
         const ref = this.getSolveDetailsCommLookup(comm);
         if (ref) refs.set(libraryKey(ref), ref);
       }
@@ -3666,7 +3666,7 @@ class App extends React.Component {
       return [];
     }
 
-    const groups = this.groupCommBreakdown(solve.comm_stats);
+    const groups = this.groupCommBreakdown(getSolveCommStats(solve));
     const lines = [];
 
     if (groups.edges.length) {
@@ -4131,7 +4131,7 @@ class App extends React.Component {
     `${pieceType}:${normalizeAlgLibraryCaseCode(pieceType, caseCode)}`;
 
   loadSolveDetailsCommLibrary = async (solve) => {
-    const commStats = Array.isArray(solve && solve.comm_stats) ? solve.comm_stats : [];
+    const commStats = getSolveCommStats(solve);
     const lookups = commStats.map(this.getSolveDetailsCommLookup).filter(Boolean);
 
     if (!lookups.length) {
@@ -6325,7 +6325,7 @@ class App extends React.Component {
   // Recents and Details must make the same choice when a recording
   // matches a saved wide-turn variant or spans a cancelled boundary.
   reconstructLibraryRows = (solve, lookup = this.getSolveDetailsLibraryEntry) => {
-    const recordedRows = Array.isArray(solve.comm_stats) ? solve.comm_stats : [];
+    const recordedRows = getSolveCommStats(solve);
     return matchWideMoves(
       solve,
       recordedRows.map((comm, sourceIndex) => ({ ...comm, sourceIndex })),
@@ -6462,7 +6462,7 @@ class App extends React.Component {
       };
     }
 
-    const commStats = Array.isArray(solve.comm_stats) ? solve.comm_stats : [];
+    const commStats = getSolveCommStats(solve);
     const groups = this.groupCommBreakdown(commStats);
     const edgeComms = commStats.filter((comm) => comm.phase === "edge");
     const cornerComms = commStats.filter((comm) => comm.phase === "corner" || comm.phase === "parity");
@@ -6494,7 +6494,7 @@ class App extends React.Component {
   caseObservations = (solve) => observeSolve(solve, (record) => {
     const offsets = this.getTimedMoveOffsets(record);
     let end = 0;
-    return (Array.isArray(record.comm_stats) ? record.comm_stats : []).map((comm) => {
+    return getSolveCommStats(record).map((comm) => {
       if (!comm) return null;
       const timing = this.getCommTimingSeconds(record, comm, end, offsets);
       const boundary = this.getCommBoundary(comm, end + 1);
@@ -6507,11 +6507,8 @@ class App extends React.Component {
     commHistory(solves.flatMap(this.caseObservations), order, limit);
 
   getLastSolveEventLabel = (solve) => {
-    if (!solve || !Array.isArray(solve.comm_stats) || !solve.comm_stats.length) {
-      return null;
-    }
-
-    return this.formatCommToken(solve.comm_stats[solve.comm_stats.length - 1]);
+    const rows = getSolveCommStats(solve);
+    return this.formatCommToken(rows[rows.length - 1]);
   };
 
   handle_disconnect_cube = async () => {
@@ -10052,7 +10049,7 @@ class App extends React.Component {
                                   </div>}
                                   {recommendation.parity && <div className="solve_recommendation_line">
                                     <span>Parity</span>
-                                    <strong>{recommendation.parity.target}{recommendation.parity.edgePartner && ` · UF ↔ ${recommendation.parity.edgePartner}`}</strong>
+                                    <strong>{recommendation.parity.target}{recommendation.parity.edgePartner === "UB" && " · UF ↔ UB"}</strong>
                                   </div>}
                                   {recommendation.solved === false ? (
                                     <div className="solve_recommendation_note solve_recommendation_error">
