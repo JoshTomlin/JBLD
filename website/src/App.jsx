@@ -38,6 +38,7 @@ import { applySolveResult, getSolveResult, parseDnfReason, formatDnfReason } fro
 import { Helmet } from "react-helmet";
 import { buildSolveAnalysis } from "./utils/bldParser";
 import { buildLocalCommAnalysis, getOrientationData, getSolveCommStats, orientationRotationSequences, normalizeForOrientation } from "./utils/localCommParser";
+import { assignDisplayPhases, phaseSeconds } from "./utils/solvePhases";
 import { buildLocalSolveResult } from "./utils/localSolveParser";
 import { drillBackup, readSolveBackup } from "./utils/solveBackup";
 import { buildRecommendedSolve } from "./utils/solveRecommender";
@@ -3570,50 +3571,14 @@ class App extends React.Component {
   };
 
   renderPhaseTime = (rows) => {
-    let seconds = 0;
-    for (const { recogDuration, execDuration } of rows) {
-      if (!Number.isFinite(recogDuration) || !Number.isFinite(execDuration)) {
-        return null;
-      }
-      seconds += recogDuration + execDuration;
-    }
-    const time = this.convert_sec_to_format(Math.round(seconds * 100) / 100);
+    const seconds = phaseSeconds(rows);
+    if (seconds === null) return null;
+    const time = this.convert_sec_to_format(seconds);
     return <span className="reconstruction_phase_detail"> ({time})</span>;
   };
 
-  assignReconstructionDisplayPhases = (rows = []) => {
-    const nextKnownDisplayPhases = new Array(rows.length).fill(null);
-    let nextKnown = null;
-
-    for (let index = rows.length - 1; index >= 0; index -= 1) {
-      const row = rows[index];
-      if (row.phase === "edge") {
-        nextKnown = "edge";
-      } else if (row.phase === "corner" || row.phase === "parity") {
-        nextKnown = "corner";
-      }
-      nextKnownDisplayPhases[index] = nextKnown;
-    }
-
-    let currentDisplayPhase = nextKnownDisplayPhases[0] || "edge";
-    return rows.map((row, index) => {
-      if (row.phase === "edge") {
-        currentDisplayPhase = "edge";
-      } else if (row.phase === "corner" || row.phase === "parity") {
-        currentDisplayPhase = "corner";
-      } else if (row.phase === "unknown") {
-        currentDisplayPhase = currentDisplayPhase || nextKnownDisplayPhases[index] || "edge";
-      }
-
-      return {
-        ...row,
-        displayPhase: currentDisplayPhase || nextKnownDisplayPhases[index] || "edge",
-      };
-    });
-  };
-
-  groupCommBreakdown = (commStats = []) => {
-    return this.assignReconstructionDisplayPhases(commStats).reduce(
+  groupCommBreakdown = (commStats = [], solve) => {
+    return assignDisplayPhases(commStats, solve).reduce(
       (groups, comm) => {
         const token = this.formatCommToken(comm);
         if (comm.phase === "edge" || (comm.phase === "unknown" && comm.displayPhase === "edge")) {
@@ -3666,7 +3631,7 @@ class App extends React.Component {
       return [];
     }
 
-    const groups = this.groupCommBreakdown(getSolveCommStats(solve));
+    const groups = this.groupCommBreakdown(getSolveCommStats(solve), solve);
     const lines = [];
 
     if (groups.edges.length) {
@@ -3680,77 +3645,6 @@ class App extends React.Component {
     }
 
     return lines;
-  };
-
-  formatCommElapsedTime = (solve, comms) => {
-    if (!solve || !Array.isArray(comms) || !comms.length) {
-      return null;
-    }
-
-    const timedOffsets =
-      Array.isArray(solve.move_timeline) && solve.move_timeline.length
-        ? solve.move_timeline
-            .map((move) => (Number.isFinite(move.time_offset) ? move.time_offset : null))
-            .filter((value) => value !== null)
-        : [];
-
-    if (!timedOffsets.length) {
-      return null;
-    }
-
-    const lastMoveOffset = timedOffsets[timedOffsets.length - 1];
-    let previousOffset = 0;
-    let total = 0;
-
-    comms.forEach((comm) => {
-      const endIndex = Number(comm.move_end_index);
-      const moveOffset =
-        Number.isFinite(endIndex) && endIndex > 0 && endIndex <= timedOffsets.length
-          ? timedOffsets[endIndex - 1]
-          : null;
-
-      if (moveOffset !== null) {
-        total += Math.max(moveOffset - previousOffset, 0);
-        previousOffset = moveOffset;
-      }
-    });
-
-    if (!total && lastMoveOffset) {
-      total = lastMoveOffset;
-    }
-
-    return total ? this.formatInlineDuration(total) : null;
-  };
-
-  formatCornerPhaseElapsedTime = (solve, edgeComms, cornerComms) => {
-    if (!solve || !Array.isArray(cornerComms) || !cornerComms.length) {
-      return null;
-    }
-
-    const offsets = this.getTimedMoveOffsets(solve);
-    const lastCornerBoundary = this.getCommBoundary(
-      cornerComms[cornerComms.length - 1],
-      null
-    );
-    const lastEdge =
-      Array.isArray(edgeComms) && edgeComms.length
-        ? edgeComms[edgeComms.length - 1]
-        : null;
-    const lastEdgeBoundary = lastEdge ? this.getCommBoundary(lastEdge, null) : null;
-    const endOffset =
-      lastCornerBoundary.end !== null
-        ? offsets[lastCornerBoundary.end - 1]
-        : null;
-    const startOffset =
-      lastEdgeBoundary && lastEdgeBoundary.end !== null
-        ? offsets[lastEdgeBoundary.end - 1]
-        : 0;
-
-    if (!Number.isFinite(startOffset) || !Number.isFinite(endOffset)) {
-      return null;
-    }
-
-    return this.formatInlineDuration(Math.max(endOffset - startOffset, 0));
   };
 
   getTimedMoveOffsets = (solve) =>
@@ -3781,39 +3675,6 @@ class App extends React.Component {
       start: Number.isFinite(resolvedStart) ? resolvedStart : null,
       end: Number.isFinite(resolvedEnd) ? resolvedEnd : null,
     };
-  };
-
-  getCommSpanSeconds = (solve, comms) => {
-    const offsets = this.getTimedMoveOffsets(solve);
-    if (!offsets.length || !Array.isArray(comms) || !comms.length) {
-      return null;
-    }
-
-    let fallbackStart = 1;
-    const boundaries = comms
-      .map((comm) => {
-        const boundary = this.getCommBoundary(comm, fallbackStart);
-        if (boundary.end !== null) {
-          fallbackStart = boundary.end + 1;
-        }
-        return boundary;
-      })
-      .filter(({ start, end }) => start !== null && end !== null);
-
-    if (!boundaries.length) {
-      return null;
-    }
-
-    const startIndex = Math.min(...boundaries.map(({ start }) => start));
-    const endIndex = Math.max(...boundaries.map(({ end }) => end));
-    const startOffset = offsets[Math.max(startIndex - 1, 0)];
-    const endOffset = offsets[Math.max(endIndex - 1, 0)];
-
-    if (!Number.isFinite(startOffset) || !Number.isFinite(endOffset)) {
-      return null;
-    }
-
-    return Math.max(endOffset - startOffset, 0);
   };
 
   getCommDurationSeconds = (solve, comm, previousEndIndex = 0) => {
@@ -4289,7 +4150,9 @@ class App extends React.Component {
     const entry = this.getSolveDetailsLibraryEntry(comm);
     const memoWord = entry && typeof entry.memo_word === "string" ? entry.memo_word.trim() : "";
 
-    return memoWord || "?";
+    // A buffer flip may be labelled V-Flip even if the library only has CV.
+    const special = getAlgLibrarySpecialType(comm.special_type || comm.phase);
+    return memoWord || (special && this.formatCommSummaryToken(comm)) || "?";
   };
 
   getSolveDetailsMemoLines = (details) => {
@@ -6338,31 +6201,7 @@ class App extends React.Component {
     );
   };
 
-  getSolveDetailsViewData = (solve, solves) => {
-    if (!solve) return null;
-    const commStats = this.reconstructLibraryRows(solve);
-    const edgeComms = commStats.filter((comm) => comm.phase === "edge");
-    const cornerComms = commStats.filter((comm) => comm.phase === "corner");
-    const parityComms = commStats.filter((comm) => comm.phase === "parity");
-    const cornerSummaryComms = [...cornerComms, ...parityComms];
-    const edgeSpan = this.getCommSpanSeconds(solve, edgeComms);
-    const cornerSpan = this.getCommSpanSeconds(solve, cornerSummaryComms);
-    const solveNumber = this.getSolveDisplayNumber(solve, solves);
-    const formatSummary = (comms, span) => {
-      if (!comms.length) {
-        return "--";
-      }
-
-      const tokens = comms.map(this.formatCommSummaryToken).filter(Boolean).join(", ");
-      return `${tokens}${Number.isFinite(span) ? ` (${this.formatInlineDuration(span)})` : ""}`;
-    };
-    const formatMoveCount = (value) => {
-      if (!Number.isFinite(value)) {
-        return "--";
-      }
-      return Number.isInteger(value) ? String(value) : Number(value.toFixed(1)).toString();
-    };
-
+  getTimedPhaseRows = (solve, commStats) => {
     const offsets = this.getTimedMoveOffsets(solve);
     let previousEndIndex = 0;
     const timedRows = commStats.map((comm) => {
@@ -6379,11 +6218,35 @@ class App extends React.Component {
         execDuration: timing.exec,
       };
     });
-    const reconstructionRows = this.assignReconstructionDisplayPhases(timedRows).map((comm) => ({
+    return assignDisplayPhases(timedRows, solve);
+  };
+
+  formatPhaseSummary = (rows, uncertain = false) => {
+    if (!rows.length) return "--";
+    const seconds = phaseSeconds(rows);
+    const duration = seconds === null ? "" : ` (${this.formatInlineDuration(seconds)})`;
+    const tokens = rows.map((row) => row.label).filter(Boolean).join(", ");
+    return `${tokens}${duration}${uncertain ? " ?" : ""}`;
+  };
+
+  getSolveDetailsViewData = (solve, solves) => {
+    if (!solve) return null;
+    const commStats = this.reconstructLibraryRows(solve);
+    const solveNumber = this.getSolveDisplayNumber(solve, solves);
+    const formatMoveCount = (value) => {
+      if (!Number.isFinite(value)) {
+        return "--";
+      }
+      return Number.isInteger(value) ? String(value) : Number(value.toFixed(1)).toString();
+    };
+
+    const reconstructionRows = this.getTimedPhaseRows(solve, commStats).map((comm) => ({
       ...comm,
       displayAlg: this.formatReconstructionAlg(comm),
       libraryStatus: this.getSolveDetailsCommStatus(comm),
     }));
+    const edgeRows = reconstructionRows.filter((comm) => comm.displayPhase === "edge");
+    const cornerRows = reconstructionRows.filter((comm) => comm.displayPhase === "corner");
     const solveMoveCount = this.getSolveMoveCountForTps(solve);
     const execSeconds = readMeasurement(solve.exe_time);
     const solveTps =
@@ -6396,19 +6259,7 @@ class App extends React.Component {
     const pauseRows = reconstructionRows.slice(1).filter((comm) => Number.isFinite(comm.recogDuration));
     const pauseSeconds = pauseRows.reduce((total, comm) => total + Number(comm.recogDuration), 0);
 
-    const lastEdge = edgeComms[edgeComms.length - 1];
-    const firstCorner = cornerSummaryComms[0];
-    const lastEdgeBoundary = lastEdge ? this.getCommBoundary(lastEdge, null) : null;
-    const firstCornerBoundary = firstCorner ? this.getCommBoundary(firstCorner, null) : null;
-    const transitionSeconds =
-      lastEdgeBoundary &&
-      firstCornerBoundary &&
-      lastEdgeBoundary.end !== null &&
-      firstCornerBoundary.start !== null &&
-      offsets[lastEdgeBoundary.end - 1] !== undefined &&
-      offsets[firstCornerBoundary.start - 1] !== undefined
-        ? Math.max(offsets[firstCornerBoundary.start - 1] - offsets[lastEdgeBoundary.end - 1], 0)
-        : null;
+    const transitionSeconds = edgeRows.length && cornerRows.length ? cornerRows[0].recogDuration : null;
 
     return {
       title: this.formatSolveResultLabel(solve),
@@ -6422,10 +6273,10 @@ class App extends React.Component {
         { label: "TPS", value: solveTps || "--" },
         { label: "Pauses", value: pauseRows.length ? this.formatCommTimingValue(pauseSeconds) : "--" },
       ],
-      edgeSummary: formatSummary(edgeComms, edgeSpan),
-      cornerSummary: formatSummary(cornerSummaryComms, cornerSpan),
-      edgeRows: reconstructionRows.filter((comm) => comm.displayPhase === "edge"),
-      cornerRows: reconstructionRows.filter((comm) => comm.displayPhase === "corner"),
+      edgeSummary: this.formatPhaseSummary(edgeRows),
+      cornerSummary: this.formatPhaseSummary(cornerRows),
+      edgeRows,
+      cornerRows,
       reconstructionRows,
       transitionSeconds,
       scramble: this.formatScrambleForDetails(solve.scramble || ""),
@@ -6463,26 +6314,17 @@ class App extends React.Component {
     }
 
     const commStats = getSolveCommStats(solve);
-    const groups = this.groupCommBreakdown(commStats);
-    const edgeComms = commStats.filter((comm) => comm.phase === "edge");
-    const cornerComms = commStats.filter((comm) => comm.phase === "corner" || comm.phase === "parity");
-    const edgeTime = this.formatCommElapsedTime(solve, edgeComms);
-    const cornerTime = this.formatCornerPhaseElapsedTime(solve, edgeComms, cornerComms);
+    const rows = this.getTimedPhaseRows(solve, commStats);
     const uncertain = Boolean(solve.parseError);
-    const edgeSummary = groups.edges.length
-      ? `${groups.edges.join(", ")}${edgeTime ? ` (${edgeTime})` : ""}${uncertain ? " ?" : ""}`
-      : "--";
-    const cornerTokens = [...groups.corners, ...groups.parity];
-    const cornerSummary = cornerTokens.length
-      ? `${cornerTokens.join(", ")}${cornerTime ? ` (${cornerTime})` : ""}${uncertain ? " ?" : ""}`
-      : "--";
+    const edgeSummary = this.formatPhaseSummary(rows.filter((row) => row.displayPhase === "edge"), uncertain);
+    const cornerSummary = this.formatPhaseSummary(rows.filter((row) => row.displayPhase === "corner"), uncertain);
 
     return {
       metrics: [
         { label: "Total", value: this.formatSolveResultLabel(solve) },
         { label: "Memo", value: this.convert_sec_to_format(solve.memo_time) },
         { label: "Exec", value: this.convert_sec_to_format(solve.exe_time) },
-        { label: "Algs", value: String(groups.edges.length + groups.corners.length + groups.parity.length) },
+        { label: "Algs", value: String(rows.length) },
       ],
       lines: [
         { label: "Edges", value: edgeSummary },

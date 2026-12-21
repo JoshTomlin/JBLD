@@ -792,6 +792,56 @@ describe("solve details view data", () => {
     expect(panel.lines[1].value).toBe("BP");
   });
 
+  it("starts the corner time, memo and replay at the missed first corner after V-Flip", () => {
+    const app = new App();
+    const solve = {
+      date: Date.now(), time_solve: 89.28, memo_time: 32.21, exe_time: 57.07, DNF: true,
+      scramble: "U", cube_orientation: "white-green",
+      comm_stats: [
+        { phase: "edge", special_type: "flip", parse_text: "V Flip", alg: "U R", move_start_index: 1, move_end_index: 2 },
+        { phase: "unknown", parse_text: "?", alg: "R' D R U2 D' R U2", move_start_index: 3, move_end_index: 9 },
+        { phase: "corner", parse_text: "KA", alg: "L D", move_start_index: 10, move_end_index: 11 },
+        { phase: "corner", parse_text: "WH", alg: "R B", move_start_index: 12, move_end_index: 13 },
+        { phase: "parity", parse_text: "R Parity", alg: "F U", move_start_index: 14, move_end_index: 15 },
+      ],
+      move_timeline: [0, 25.8, 31.8, 32, 32.1, 32.7, 33, 34, 35, 39, 40, 44, 45, 48, 57.07]
+        .map((time_offset) => ({ time_offset })),
+    };
+    solve.solve = solve.comm_stats.map((comm) => comm.alg).join(" ");
+    const panel = app.getLastSolvePanelData(solve);
+    const details = app.getSolveDetailsViewData(solve, [solve]);
+    expect(panel.lines.map(({ value }) => value)).toEqual(["V-Flip (25.8)", "?, KA, WH, R-Parity (31.3)"]);
+    expect([details.edgeSummary, details.cornerSummary]).toEqual(panel.lines.map(({ value }) => value));
+    expect(details.transitionSeconds).toBeCloseTo(6);
+    expect(details.cornerRows[0]).toMatchObject({ phase: "unknown", displayPhase: "corner", label: "?" });
+    expect(app.getSolveDetailsMemoLines(details).edges).toBe("V-Flip");
+    expect(app.getSolveDetailsMemoLines(details).corners.split(", ")[0]).toBe("?");
+    app.state.solveDetailsLibraryByCase = { "flip:V": { memo_word: "Custom flip" } };
+    expect(app.getSolveDetailsMemoLines(details).edges).toBe("Custom flip");
+    const replay = buildSolveReplay(solve, { rows: details.reconstructionRows });
+    expect(replay.segments[1]).toMatchObject({ phase: "corner", label: "?" });
+    expect(replay.segments[1].recogDuration).toBeCloseTo(6);
+    expect(solve.comm_stats[1].displayPhase).toBeUndefined();
+    expect(app.caseObservations(solve).some((row) => row.token === "?")).toBe(false);
+  });
+
+  it("keeps short edge corrections in the edge total and includes the last unrecognised tail", () => {
+    const app = new App();
+    const solve = {
+      comm_stats: [
+        { phase: "edge", parse_text: "AU", alg_length: 2 },
+        { phase: "unknown", parse_text: "?", alg_length: 2 },
+        { phase: "parity", parse_text: "R Parity", alg_length: 2 },
+        { phase: "unknown", parse_text: "?", alg_length: 2 },
+      ],
+      move_timeline: [0, 3, 3.5, 4, 6, 9, 10, 11].map((time_offset) => ({ time_offset })),
+    };
+    const lines = () => app.getLastSolvePanelData(solve).lines.map((line) => line.value);
+    expect(lines()).toEqual(["AU, ? (4)", "R-Parity, ? (7)"]);
+    solve.move_timeline[1].time_offset = null;
+    expect(lines()).toEqual(["AU, ?", "R-Parity, ? (7)"]);
+  });
+
   it("opens details by tapping the last solve box on the solve page", () => {
     const app = new App();
     app.setState = (update) => {

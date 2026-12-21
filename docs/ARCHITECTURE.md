@@ -85,6 +85,8 @@ Each commutator record contains its phase, targets, special-case type, algorithm
 
 Unknown move tails are retained as explicit unknown records rather than silently dropped. That matters when reviewing a DNF.
 
+[`solvePhases.js`](../website/src/utils/solvePhases.js) groups those rows for Last solve, Solve details and Replay. For a gap between edges and corners or parity, JBLD checks whether the edges were complete before or after the gap, allowing for the recorded parity swap. If the state is inconclusive, a gap of at least four turns starts the corner phase. Shorter fragments stay with edges. The phase totals include recognition and execution for the same rows. The recorded phase stays unknown so the attempt cannot count against a named case.
+
 ## Recommended solve
 
 [`solveRecommender.js`](../website/src/utils/solveRecommender.js) uses the scramble and solver settings; it does not infer the recommendation from the recorded execution.

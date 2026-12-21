@@ -1207,9 +1207,11 @@ function toDisplayAlgTokens(tokens, useSmartCubeSlicePairs) {
   return normalizeSmartCubeSlicePairs(tokens);
 }
 
+export const MIN_COMM_MOVES = 4;
+
 function shouldAcceptCommSegment(lastSolvedPieces, parsed, spanLength) {
   return (
-    spanLength >= 4 &&
+    spanLength >= MIN_COMM_MOVES &&
     (
       isThreePieceCycleDelta(lastSolvedPieces) ||
       isSpecialCommParse(parsed) ||
@@ -1306,6 +1308,48 @@ function rotateStateTokens(state, rotationSequence) {
   cube.state = cloneCubeState(state);
   splitMoves(rotationSequence).forEach((move) => applyMove(cube, move));
   return stateToSlotTokens(cube.state);
+}
+
+// A corner attempt may damage the edges. Check the state just before the
+// unrecognised moves as well as after them, allowing the pending parity swap.
+export function checkEdgeBoundary(solve, edge, gapEnd) {
+  const context = solve?.recordingContext;
+  const scramble = context?.recordedScramble || solve?.scramble;
+  const start = Number(edge.move_end_index);
+  if (!scramble || !Number.isInteger(start) || start < 1 || !Number.isInteger(gapEnd) || gapEnd <= start) {
+    return null;
+  }
+  const settings = context?.settings;
+  const partner = settings?.PARITY_EDGE_PARTNER === "UB" ? "UB" : "UR";
+  const edgesFinished = (state, rotation) => {
+    const tokens = rotation ? rotateStateTokens(state, rotation) : stateToSlotTokens(state);
+    // One oriented sticker per edge determines both its position and flip.
+    const swap = tokens[0] === partner;
+    return reidEdgeOrder.every((slot, i) => {
+      const expected = swap && slot === "UF" ? partner : swap && slot === partner ? "UF" : slot;
+      return tokens[i * 2] === expected;
+    });
+  };
+  try {
+    const timeline = solve.move_timeline;
+    const moves = solve.solve || (Array.isArray(timeline) && timeline.every((turn) => turn?.notation)
+      ? timeline.map((turn) => turn.notation).join(" ") : null);
+    if (!moves) return null;
+    const { scrambleTokens, commSolveTokens } = normalizeForOrientation(
+      scramble, moves, solve.cube_orientation || settings?.CUBE_OREINTATION || "white-green"
+    );
+    if (gapEnd > commSolveTokens.length) return null;
+    const cube = new KPuzzle(cubeDefinition);
+    scrambleTokens.forEach((move) => applyMove(cube, move));
+    commSolveTokens.slice(0, start).forEach((move) => applyMove(cube, move));
+    const before = edgesFinished(cube.state, edge.implicit_rotation);
+    commSolveTokens.slice(start, gapEnd).forEach((move) => applyMove(cube, move));
+    const after = edgesFinished(cube.state);
+    if (before === after) return null;
+    return before ? "corner" : "edge";
+  } catch {
+    return null;
+  }
 }
 
 // Older recordings can have the right two cubies but the wrong sticker, even
@@ -1456,7 +1500,7 @@ export function buildLocalCommAnalysis(setting) {
     let acceptedEnd = null;
 
     // Shorter spans are never accepted, but remain visible in diagnostics.
-    const firstEnd = setting.DEBUG_COMM_DELTAS ? cursor : cursor + 3;
+    const firstEnd = setting.DEBUG_COMM_DELTAS ? cursor : cursor + MIN_COMM_MOVES - 1;
     for (let end = firstEnd; end < coreSolveTokens.length; end += 1) {
       const candidateSegment = evaluateCommWindow({
         variants: orientationsByEnd[end],
