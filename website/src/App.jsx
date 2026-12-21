@@ -2662,7 +2662,6 @@ class App extends React.Component {
     const { completedCount, best } = historyView(solves);
     return {
       count: solves.length,
-      latest: solves.length ? solves[solves.length - 1] : null,
       bestSingle: best,
       successText: solves.length ? `${completedCount}/${solves.length}` : "--",
     };
@@ -9402,7 +9401,7 @@ class App extends React.Component {
         {this.state.historySessionMenuOpen && (
           <Dialog title="Sessions" className="session_picker" onClose={() => this.setState({ historySessionMenuOpen: false })}>
             <SessionDirectory sessions={sessions} activeId={this.state.activeSessionId}
-              getSummary={this.getSessionSummary} formatResult={this.formatSolveResultLabel}
+              getSummary={this.getSessionSummary}
               onActivate={this.activateSession} onEdit={incompleteHistory ? null : this.editSession} onNew={this.startNewSession}
               minutes={sessionMinutes(this.state.parse_settings.SESSION_IDLE_MINUTES)}
               onMinutes={(minutes) => this.handle_export_setting({ SESSION_IDLE_MINUTES: minutes })} />

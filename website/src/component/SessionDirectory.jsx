@@ -56,7 +56,7 @@ function EditSession({ session, canArchive, onSave, onClose }) {
 }
 
 export default function SessionDirectory({
-  sessions, activeId, getSummary, formatResult, onActivate, onEdit, onNew, minutes, onMinutes,
+  sessions, activeId, getSummary, onActivate, onEdit, onNew, minutes, onMinutes,
 }) {
   const [editing, setEditing] = useState(null);
   const [tag, setTag] = useState("");
@@ -79,7 +79,7 @@ export default function SessionDirectory({
               <strong>{session.name}</strong>
               <SessionStart session={session} />
             </span>
-            <small>{count} {count === 1 ? "solve" : "solves"}{summary.latest ? ` · Latest ${formatResult(summary.latest)}` : ""}</small>
+            <small>{count} {count === 1 ? "solve" : "solves"}</small>
             {labels.length > 0 && <small className="session_tags">{labels.join(" · ")}</small>}
           </span>
           {(session.archived || active) && <span className="session_choice_status">{session.archived ? (onEdit ? "Unarchive" : "Archived") : "Active"}</span>}

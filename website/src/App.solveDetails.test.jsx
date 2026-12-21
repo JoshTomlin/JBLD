@@ -2746,6 +2746,8 @@ describe("practice history, backups and statistics", () => {
     fireEvent.click(view.getByRole("button", { name: "Change session, Timed" }));
     view.rerender(app.desktop_layout());
     const picker = within(view.getByRole("dialog", { name: "Sessions" }));
+    expect(picker.getByText("4 solves")).toBeTruthy();
+    expect(picker.queryByText(/Latest/)).toBeNull();
     const interval = picker.getByRole("combobox", { name: /New session after/ });
     expect(interval.value).toBe("60");
     fireEvent.change(interval, { target: { value: "0" } });
