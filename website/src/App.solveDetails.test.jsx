@@ -876,6 +876,8 @@ describe("solve details view data", () => {
 
     const view = render(app.desktop_layout());
     const recommendation = within(view.getByText("Recommended Solve").parentElement);
+    expect(recommendation.queryByText(/original settings|current settings|showing as solved/i)).toBeNull();
+    expect(recommendation.queryByRole("checkbox")).toBeNull();
     expect(recommendation.getByText("K")).toBeTruthy();
     expect(recommendation.getByText("CD")).toBeTruthy();
     expect(recommendation.queryByText(/highlighted letters|cycle breaks:/i)).toBeNull();
@@ -3152,7 +3154,7 @@ describe("history result controls", () => {
     expect(app.state.cube_moves).toEqual(["U"]);
   });
 
-  it("uses original buffers for recommendations unless current settings are requested", () => {
+  it("uses the recorded buffers and falls back to current buffers for legacy solves", () => {
     jest.useFakeTimers();
     try {
       const { app } = setup();
@@ -3162,10 +3164,11 @@ describe("history result controls", () => {
       app.scheduleSolveRecommendation(solve);
       jest.runOnlyPendingTimers();
       expect(buildRecommendedSolve).toHaveBeenLastCalledWith(solve, solve.recordingContext.settings, expect.any(Object));
-      app.scheduleSolveRecommendation(solve, {}, true);
+      const legacy = { scramble: "U", cube_orientation: "white-green" };
+      app.scheduleSolveRecommendation(legacy, {});
       jest.runOnlyPendingTimers();
       expect(buildRecommendedSolve).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cube_orientation: "red-blue" }),
+        legacy,
         expect.objectContaining({ PARITY_EDGE_PARTNER: "UB" }), expect.any(Object)
       );
     } finally {

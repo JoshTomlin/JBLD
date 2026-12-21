@@ -2340,13 +2340,12 @@ class App extends React.Component {
       solveRecommendationLoading: Boolean(solve && solve.scramble),
       solveRecommendation: null,
       solveRecommendationError: null,
-      recommendationUseCurrent: false,
       solveRecommendationCycleBreakOverrides: savedOverrides,
       parsed_solve_txt: (solve && solve.txt_solve) || "No parsed solve text available yet.",
     });
 
     this.loadSolveDetailsCommLibrary(solve);
-    this.scheduleSolveRecommendation(solve, savedOverrides, false);
+    this.scheduleSolveRecommendation(solve, savedOverrides);
 
     if (!fetchDetails) return;
 
@@ -2377,8 +2376,7 @@ class App extends React.Component {
 
   scheduleSolveRecommendation = (
     solve,
-    cycleBreakOverrides = this.state.solveRecommendationCycleBreakOverrides,
-    useCurrent = this.state.recommendationUseCurrent
+    cycleBreakOverrides = this.state.solveRecommendationCycleBreakOverrides
   ) => {
     const requestId = this.solveRecommendationRequestId + 1;
     this.solveRecommendationRequestId = requestId;
@@ -2392,9 +2390,7 @@ class App extends React.Component {
       return;
     }
 
-    const parseSettings = { ...(!useCurrent && solve.recordingContext?.settings
-      ? solve.recordingContext.settings : this.state.parse_settings) };
-    const input = useCurrent ? { ...solve, cube_orientation: parseSettings.CUBE_OREINTATION } : solve;
+    const parseSettings = { ...(solve.recordingContext?.settings || this.state.parse_settings) };
     this.setState({
       solveRecommendationLoading: true,
       solveRecommendationError: null,
@@ -2403,7 +2399,7 @@ class App extends React.Component {
     const schedule = typeof window !== "undefined" && window.setTimeout ? window.setTimeout : setTimeout;
     schedule(() => {
       try {
-        const recommendation = buildRecommendedSolve(input, parseSettings, {
+        const recommendation = buildRecommendedSolve(solve, parseSettings, {
           cycleBreakOverrides,
         });
         if (requestId !== this.solveRecommendationRequestId) {
@@ -2428,14 +2424,6 @@ class App extends React.Component {
     }, 0);
   };
 
-  changeRecommendationSettings = (event) => {
-    const useCurrent = event.target.checked;
-    const solve = this.state.selectedSolveDetails;
-    const overrides = (!useCurrent && solve.recommendationOverrides) || { edges: [], corners: [] };
-    this.setState({ recommendationUseCurrent: useCurrent, solveRecommendationCycleBreakOverrides: overrides },
-      () => this.scheduleSolveRecommendation(solve, overrides));
-  };
-
   handleSolveRecommendationCycleBreakChange = (pieceType, cycleBreakIndex, sticker) => {
     if (!["edges", "corners"].includes(pieceType) || !Number.isInteger(cycleBreakIndex)) {
       return;
@@ -2455,7 +2443,7 @@ class App extends React.Component {
       [pieceType]: nextTypeOverrides.slice(0, cycleBreakIndex + 1),
     };
 
-    if (!this.state.recommendationUseCurrent && this.state.selectedSolveDetails?.recordingContext) {
+    if (this.state.selectedSolveDetails?.recordingContext) {
       this.updateCurrentSolveRecord((solve) => ({ ...solve, recommendationOverrides: nextOverrides, updatedAt: Date.now() }));
     }
     this.setState(
@@ -9976,13 +9964,6 @@ class App extends React.Component {
                       {this.state.solveRecommendationLoading || this.state.solveRecommendation || this.state.solveRecommendationError ? (
                         <div className="solve_recommendation_box">
                           <div className="reconstruction_phase_title">Recommended Solve</div>
-                          {this.state.selectedSolveDetails.recordingContext?.settings ? (
-                            <label className="solve_recommendation_note">
-                              <input type="checkbox" checked={Boolean(this.state.recommendationUseCurrent)}
-                                onChange={this.changeRecommendationSettings} /> Use current settings
-                              {!this.state.recommendationUseCurrent && " · Showing as solved"}
-                            </label>
-                          ) : <div className="solve_recommendation_note">Original settings unavailable · Using current preferences</div>}
                           {this.state.solveRecommendationLoading && !this.state.solveRecommendation ? (
                             <div className="solve_recommendation_status">Calculating…</div>
                           ) : this.state.solveRecommendationError ? (
