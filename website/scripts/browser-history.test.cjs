@@ -38,7 +38,7 @@ async function record(page) {
   return history(page);
 }
 
-test("closing a second JBLD window cannot roll back a solve from the first window", async (t) => {
+async function isolatedProfile(t) {
   assert.ok(fs.existsSync(path.join(build, "index.html")), "Build the website first");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   t.after(() => browser.close());
@@ -55,6 +55,11 @@ test("closing a second JBLD window cannot roll back a solve from the first windo
     }
     return route.fulfill({ path: file, contentType: types[path.extname(file)] });
   });
+  return context;
+}
+
+test("closing a second JBLD window cannot roll back a solve from the first window", async (t) => {
+  const context = await isolatedProfile(t);
   const first = await open(context);
   assert.deepEqual(await history(first), []);
   const second = await open(context);
@@ -70,4 +75,69 @@ test("closing a second JBLD window cannot roll back a solve from the first windo
   assert.equal(both[0], firstIds[0]);
   await second.close();
   assert.deepEqual(await history(await open(context)), both);
+});
+
+test("an edited phone export survives an isolated restore, pairing, automatic backup and reopen", async (t) => {
+  const { run } = require("../../homelab/phone.cjs");
+  const { readBaselineLibrary, readSnapshot, saveSnapshot } = require("../../homelab/archive.cjs");
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "jbld-private-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const context = await isolatedProfile(t);
+  const page = await open(context);
+  page.setDefaultTimeout(60000);
+  await history(page);
+  // Only this disposable browser profile can see the simulated user data.
+  await page.waitForFunction(async () => (await window.jbldDbDebug.algLibrarySummary()).counts?.length > 0);
+  await page.evaluate(() => window.jbldDbDebug.query(
+    "UPDATE alg_library_entries SET memo_word = $1, notes = $2, alternate_algs = $3 WHERE id = $4",
+    ["Synthetic word", "Synthetic note", JSON.stringify(["[R, U]"]), "edge-ab"]
+  ));
+  await record(page);
+  const menu = async (p) => {
+    await p.getByRole("button", { name: "Open menu" }).click();
+    await p.getByRole("button", { name: "Backup", exact: true }).click();
+  };
+  await menu(page);
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export backup" }).click();
+  const file = await (await downloaded).path();
+  const base = await run(["pin", root, file]);
+  assert.equal(base.counts.solves, 1);
+  assert.equal(base.differences.memoWords, 1);
+  assert.equal(base.differences.alternates, 1);
+  const pairing = "https://test.private.ts.net:8743";
+  const token = "p".repeat(43);
+  let latest = null;
+  await context.route(pairing + "/**", async (route) => {
+    const req = route.request();
+    assert.equal(req.headers().authorization, "Bearer " + token);
+    if (req.method() === "GET" && req.url().endsWith("/v1/standard")) {
+      const { entries } = await readBaselineLibrary(root);
+      return route.fulfill({ json: { id: base.id, counts: base.counts, entries } });
+    }
+    assert.equal(req.method(), "POST");
+    assert.equal(req.headers()["x-jbld-baseline"], base.id);
+    const result = await saveSnapshot(root, req.postDataBuffer());
+    assert.equal(req.headers()["x-jbld-digest"], result.id);
+    latest = result;
+    await route.fulfill({ status: 201, json: result });
+  });
+  await page.locator("summary").filter({ hasText: "Homelab" }).click();
+  await page.getByLabel("Private pairing line").fill(pairing + "/#" + token);
+  page.once("dialog", async (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Enable phone backups" }).click();
+  await page.getByText("Phone library protected", { exact: true }).waitFor({timeout: 15000}).catch(async () => { throw new Error(await page.locator(".backup_status").innerText()); });
+  await page.getByText(/Last verified/).waitFor({timeout: 35000}).catch(async () => { throw new Error(await page.locator(".home_backup").innerText()); });
+  const backup = JSON.parse((await readSnapshot(root, latest.id)).toString("utf8"));
+  assert.equal(backup.sessions[0].solves.length, 1);
+  assert.equal(backup.algLibrary.entries.find(e => e.id === "edge-ab").memo_word, "Synthetic word");
+  assert.ok(!JSON.stringify(backup).includes(token));
+  await page.close();
+  const next = await open(context);
+  assert.equal((await history(next)).length, 1);
+  await menu(next);
+  await next.getByText("Homelab · Auto").waitFor();
+  assert.equal(await next.evaluate(async () =>
+    (await window.jbldDbDebug.query("SELECT memo_word FROM alg_library_entries WHERE id='edge-ab'")).rows[0].memo_word
+  ), "Synthetic word");
 });

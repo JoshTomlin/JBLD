@@ -1,3 +1,4 @@
+/* eslint-env es2021, node */
 // Exercise browser storage against real PGlite, including a disk reopen.
 const assert = require("node:assert/strict");
 const { mkdtemp, rm } = require("node:fs/promises");
@@ -616,6 +617,122 @@ test("session changes survive startup, retries and reopen without replacing othe
   }
 });
 
+test("v4 personal library survives restore, reopen, seed updates and pinning without rewriting edits", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "jbld-library-test-"));
+  let db = new PGlite(dir);
+  let storage = loadStorageModule(db);
+  const seeds = loadStorageModule(db, "data/bundledAlgLibrary").getBundledAlgLibraryEntries();
+  const { readSolveBackup } = loadStorageModule(db, "utils/solveBackup");
+  const snapshot = async () => JSON.parse(JSON.stringify(await storage.getBackupAlgLibraryEntries()));
+  try {
+    await storage.replaceBundledAlgLibraryEntries(seeds);
+    const entries = await snapshot();
+    const ne = entries.find((row) => row.id === "edge-ne");
+    Object.assign(ne, { description: "[L' F' : [E , L2]]", alg: "L' F' E L2 E' L2 F L",
+      memo_word: "", notes: "", alternate_algs: ["U R", "D  U", "U R"] });
+    Object.assign(entries.find((row) => row.id === "parity-x"), { memo_word: null, notes: null });
+    Object.assign(entries.find((row) => row.id === "edge-sm"), { alg: "M2'", description: "M2' : (U M U M')2" });
+    const backup = await readSolveBackup({ text: async () => JSON.stringify({
+      version: 4, sessions: [{ id: "a", solves: [] }], algLibrary: { entries },
+    }) });
+    await storage.restoreBackupToDatabase(backup);
+    const restored = await snapshot();
+    const content = (rows) => rows.map(({ updated_at, ...fields }) => fields);
+    assert.deepEqual(content(restored), content(entries));
+    await db.exec("DELETE FROM app_meta WHERE key = 'repaired_library_algorithms_v2'");
+    await db.close();
+    db = new PGlite(dir);
+    storage = loadStorageModule(db);
+    const incoming = seeds.map((entry) => ({ ...entry, notes: "Future seed" }));
+    await storage.replaceBundledAlgLibraryEntries(incoming, { previousEntries: seeds });
+    assert.deepEqual(await snapshot(), restored);
+    assert.deepEqual(await storage.getPersonalLibraryStatus(), { pinned: false, count: entries.length });
+    const [read] = await storage.getAlgLibraryEntriesForCases([{ pieceType: "edge", caseCode: "NE" }]);
+    assert.equal(read.alg, ne.alg);
+    assert.equal(read.description, ne.description);
+    assert.equal(read.memo_word, "");
+    assert.deepEqual(read.alternate_algs, ne.alternate_algs);
+    const parity = await storage.getAlgLibraryEntries({ pieceType: "parity" });
+    assert.equal(parity.entries.find((row) => row.id === "parity-x").memo_word, null);
+    await assert.rejects(storage.pinPersonalLibrary(entries.map((row) => row === ne
+      ? { ...row, alternate_algs: [] } : row)), { code: "PERSONAL_LIBRARY_EXISTS" });
+    await storage.markAlgLibraryEntriesSeen([{ pieceType: "edge", caseCode: "NE" }], "2027-01-02");
+    const reviewed = await snapshot();
+    assert.deepEqual(await storage.pinPersonalLibrary(entries, { requireMatch: true }), { pinned: true, count: entries.length });
+    await storage.pinPersonalLibrary(entries);
+    assert.deepEqual(await snapshot(), reviewed);
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an empty device pins a personal library before automatic seeds or stale fallback migration", async () => {
+  const db = new PGlite();
+  await db.waitReady;
+  const previousWindow = globalThis.window;
+  const entry = { id: "edge-ab", pieceType: "edge", caseCode: "AB", alg: "R U", memoWord: "Abe" };
+  const fallback = JSON.stringify([{ ...entry, id: "edge-cd", caseCode: "CD" }]);
+  globalThis.window = { localStorage: { getItem: (key) => key === "jbld-local-alg-library" ? fallback : null } };
+  try {
+    const storage = loadStorageModule(db);
+    assert.deepEqual(await storage.pinPersonalLibrary([entry]), { pinned: true, count: 1 });
+    await storage.bootstrapFallbackAlgLibrary();
+    await storage.replaceBundledAlgLibraryEntries([{ ...entry, id: "edge-ef", caseCode: "EF" }]);
+    await storage.updateAlgLibraryEntry(entry.id, { alg: "U2" });
+    const saved = await storage.getBackupAlgLibraryEntries();
+    assert.deepEqual(saved.map((row) => [row.id, row.alg, row.memo_word]), [["edge-ab", "U2", "Abe"]]);
+  } finally {
+    globalThis.window = previousWindow;
+    await db.close();
+  }
+});
+
+test("pinning a personal library protects device edits, rolls back failures and keeps histories", async () => {
+  const db = new PGlite();
+  const storage = loadStorageModule(db);
+  const seeds = loadStorageModule(db, "data/bundledAlgLibrary").getBundledAlgLibraryEntries();
+  const personal = [{
+    id: "edge-ne", piece_type: "edge", case_code: "NE", row_index: 25, sheet_name: "bundled-edges.csv",
+    description: "", alg: "U R", category: null, notes: "", memo_word: "", alternate_algs: ["R  U", "R U"],
+    last_seen_at: "2026-04-05T00:00:00.000Z", updated_at: "2026-04-02T00:00:00.000Z",
+  }];
+  try {
+    assert.deepEqual(await storage.getPersonalLibraryStatus(), { pinned: false, count: 0 });
+    await storage.restoreBackupToDatabase({
+      sessions: [{ id: "a", solves: [{ id: "s", date: 10 }] }], practiceSolves: [{ id: "p", date: 10 }],
+    });
+    const history = await storage.loadDatasetFromDatabase();
+    const practice = await storage.loadPracticeSolvesFromDatabase();
+    await storage.replaceBundledAlgLibraryEntries(seeds);
+    const bundled = await storage.getBackupAlgLibraryEntries();
+    await assert.rejects(storage.pinPersonalLibrary([]), { code: "INVALID_PERSONAL_LIBRARY" });
+    await assert.rejects(storage.pinPersonalLibrary([...personal, ...personal]), { code: "INVALID_PERSONAL_LIBRARY" });
+    await assert.rejects(storage.pinPersonalLibrary(personal, { requireMatch: true }), { code: "PERSONAL_LIBRARY_EXISTS" });
+    assert.deepEqual(await storage.getBackupAlgLibraryEntries(), bundled);
+    assert.deepEqual(await storage.getPersonalLibraryStatus(), { pinned: false, count: bundled.length });
+    await storage.updateAlgLibraryMemo("edge-ne", "");
+    await assert.rejects(storage.pinPersonalLibrary(personal), { code: "PERSONAL_LIBRARY_EXISTS" });
+    await storage.replaceBundledAlgLibraryEntries(seeds, { reset: true });
+    await db.exec("ALTER TABLE alg_library_entries ADD CONSTRAINT reject_pin CHECK (notes <> 'fail')");
+    await assert.rejects(storage.pinPersonalLibrary([{ ...personal[0], notes: "fail" }]), /reject_pin/);
+    assert.deepEqual(await storage.getPersonalLibraryStatus(), { pinned: false, count: bundled.length });
+    assert.deepEqual(await storage.pinPersonalLibrary(personal), { pinned: true, count: 1 });
+    const reopened = loadStorageModule(db);
+    assert.deepEqual(await reopened.getPersonalLibraryStatus(), { pinned: true, count: 1 });
+    await reopened.replaceBundledAlgLibraryEntries(seeds);
+    await assert.rejects(reopened.replaceBundledAlgLibraryEntries(seeds, { reset: true }), { code: "PERSONAL_LIBRARY_PINNED" });
+    assert.deepEqual(JSON.parse(JSON.stringify(await reopened.getBackupAlgLibraryEntries())), personal);
+    await reopened.updateAlgLibraryMemo("edge-ne", "Revised");
+    await assert.rejects(reopened.pinPersonalLibrary(personal), { code: "PERSONAL_LIBRARY_EXISTS" });
+    assert.equal((await reopened.getBackupAlgLibraryEntries())[0].memo_word, "Revised");
+    assert.deepEqual(await reopened.loadDatasetFromDatabase(), history);
+    assert.deepEqual(await reopened.loadPracticeSolvesFromDatabase(), practice);
+  } finally {
+    await db.close();
+  }
+});
+
 test("seed updates repair untouched fields and retain user edits, aliases and review dates", async () => {
   const db = new PGlite();
   const storage = loadStorageModule(db);
@@ -661,6 +778,9 @@ test("seed updates repair untouched fields and retain user edits, aliases and re
     // An explicit edit back to the old algorithm in a new backup is user data.
     const current = await restore(4);
     assert.equal(current.get("parity-x").alg, backup.find((row) => row.id === "parity-x").alg);
+    await storage.replaceBundledAlgLibraryEntries(entries, { reset: true });
+    assert.equal((await storage.getBackupAlgLibraryEntries()).find((row) => row.id === "parity-x").alg,
+      byId.get("parity-x").alg);
   } finally {
     await db.close();
   }

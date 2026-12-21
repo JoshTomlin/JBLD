@@ -283,3 +283,22 @@
     padding: 0 max(20px, env(safe-area-inset-right, 0px)) max(14px, env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px));
   }
 }
+
+.home_backup { min-width: 0; padding: 0; }
+.home_backup summary { padding: 13px 0; color: var(--text-soft); cursor: pointer; }
+.home_backup input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  color: var(--text);
+  background: var(--bg-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+.home_backup span, .home_backup [role=status]:not(:empty) {
+  display: block;
+  font-size: .86rem;
+  color: var(--text-dim);
+  padding-bottom: 8px;
+}

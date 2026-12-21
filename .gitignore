@@ -1,2 +1,7 @@
 .env
+/homelab/receiver.json
+/homelab/incoming/
+/homelab/snapshots/
+jbld-backup*.json
+*.json.gz
 /docker_images

@@ -18,6 +18,8 @@ const SCHEMA_VERSION = 10;
 const HISTORY_PAGE_SIZE = 32;
 const LOCAL_APP_META_KEY = "jbld-local-app-meta";
 const LOCAL_ALG_LIBRARY_KEY = "jbld-local-alg-library";
+const LIBRARY_MODE_KEY = "personal_library_mode";
+export const HOME_BACKUP_DEVICE_KEY = "homelab_backup_device_v1";
 export const DEFAULT_ALG_LAST_SEEN_AT = "2026-01-01T00:00:00.000Z";
 
 let dbPromise = null;
@@ -191,8 +193,11 @@ function normalizeAlternateAlgs(value = []) {
   return alternates;
 }
 
-function serializeAlternateAlgs(value = []) {
-  return JSON.stringify(normalizeAlternateAlgs(value));
+// JSON snapshots and SQL rows already contain the user's ordered choices.
+// Only old plain-text lists need parsing and deduplication.
+function storedAlternates(value) {
+  const parsed = typeof value === "string" ? safeJsonParse(value, null) : value;
+  return Array.isArray(parsed) ? [...parsed] : normalizeAlternateAlgs(value);
 }
 
 function hasWindowStorage() {
@@ -223,8 +228,7 @@ function writeLocalJson(key, value) {
 function normalizeAlgLibraryEntry(entry = {}) {
   const pieceType = entry.piece_type || entry.pieceType || "unknown";
   const caseCode = entry.case_code || entry.caseCode || "";
-  const description = entry.description || entry.notation || entry.comm_notation || "";
-  const alg = entry.alg || entry.expandedAlg || entry.expanded_alg || "";
+  const rowIndex = entry.row_index ?? entry.rowIndex;
   const lastSeenAt = toIsoDate(
     entry.last_seen_at || entry.lastSeenAt || entry.lastSeen,
     DEFAULT_ALG_LAST_SEEN_AT
@@ -232,22 +236,17 @@ function normalizeAlgLibraryEntry(entry = {}) {
   return {
     id: String(entry.id || ""),
     piece_type: pieceType === "corner_memo" ? "corner" : pieceType === "edge_memo" ? "edge" : pieceType,
-    sheet_name: entry.sheet_name || entry.sheetName || null,
-    row_index:
-      Number.isFinite(Number(entry.row_index ?? entry.rowIndex)) ? Number(entry.row_index ?? entry.rowIndex) : null,
+    sheet_name: entry.sheet_name ?? entry.sheetName ?? null,
+    row_index: rowIndex != null && Number.isFinite(Number(rowIndex)) ? Number(rowIndex) : null,
     case_code: caseCode,
-    ...repairStoredLibraryCase(pieceType, caseCode, description, alg),
-    memo_word:
-      entry.memo_word ||
-      entry.memoWord ||
-      entry.memo ||
-      getDefaultAlgLibraryMemoWord(pieceType, caseCode) ||
-      null,
-    category: entry.category || null,
-    notes: entry.notes || null,
-    alternate_algs: normalizeAlternateAlgs(entry.alternate_algs || entry.alternateAlgs),
+    description: entry.description ?? entry.notation ?? entry.comm_notation ?? "",
+    alg: entry.alg ?? entry.expandedAlg ?? entry.expanded_alg ?? "",
+    memo_word: entry.memo_word !== undefined ? entry.memo_word : entry.memoWord ?? entry.memo ?? null,
+    category: entry.category ?? null,
+    notes: entry.notes ?? null,
+    alternate_algs: storedAlternates(entry.alternate_algs ?? entry.alternateAlgs),
     last_seen_at: lastSeenAt,
-    updated_at: entry.updated_at || new Date().toISOString(),
+    updated_at: entry.updated_at ?? entry.updatedAt ?? new Date().toISOString(),
   };
 }
 
@@ -279,7 +278,12 @@ function mergeAlgLibraryEntries(entries = []) {
       return;
     }
 
+    // Apply historical corrections only to legacy imports and seed data.
+    // Never "repair" a user's choice while reading the current library.
     const normalizedEntry = normalizeAlgLibraryEntry(entry);
+    const { piece_type, case_code, description, alg } = normalizedEntry;
+    Object.assign(normalizedEntry, repairStoredLibraryCase(piece_type, case_code, description, alg));
+    normalizedEntry.memo_word ||= getDefaultAlgLibraryMemoWord(piece_type, case_code) || null;
     const caseKey = buildAlgLibraryCaseKey(normalizedEntry);
     const existingEntry = mergedEntries.get(caseKey);
     const existingLastSeenAt = existingEntry ? normalizeAlgLibraryEntry(existingEntry).last_seen_at : null;
@@ -834,7 +838,7 @@ async function runMigrations(db) {
     const exists = await tx.query("SELECT to_regclass('app_meta') IS NOT NULL AS present");
     if (!exists.rows[0].present) return new Map();
     const { rows } = await tx.query("SELECT key, value_json FROM app_meta WHERE key = ANY($1::text[])",
-      [["schema_version", projectionKey, repairKey]]);
+      [["schema_version", projectionKey, repairKey, LIBRARY_MODE_KEY]]);
     return new Map(rows.map((row) => [row.key, row.value_json]));
   });
   const version = Number(markers.get("schema_version"));
@@ -876,7 +880,7 @@ async function runMigrations(db) {
     });
   }
 
-  if (!markers.has(repairKey)) {
+  if (!markers.has(repairKey) && !markers.has(LIBRARY_MODE_KEY)) {
     await persistTransaction(db, async (tx) => {
       const { rows } = await tx.query("SELECT id, piece_type, case_code, description, alg FROM alg_library_entries");
       for (const row of rows) {
@@ -1238,7 +1242,7 @@ const libraryColumns = [
   "description", "alg", "memo_word", "category", "notes", "alternate_algs", "last_seen_at",
 ];
 
-async function writeAlgLibraryEntries(tx, normalizedEntries, sourceEntries) {
+async function writeAlgLibraryEntries(tx, normalizedEntries, sourceEntries, { preserveUpdated = false } = {}) {
   // Some workbook and older backup IDs differ from the bundled ID for the same case.
   const { rows: existing } = await tx.query("SELECT id, piece_type, case_code, alternate_algs FROM alg_library_entries");
   const byCase = new Map(existing.map((entry) => [buildAlgLibraryCaseKey(entry), entry]));
@@ -1250,17 +1254,18 @@ async function writeAlgLibraryEntries(tx, normalizedEntries, sourceEntries) {
     const current = byCase.get(key);
     return {
       ...entry,
-      id: current ? current.id : entry.id,
+      id: current?.id || entry.id || `${entry.piece_type}-${String(entry.case_code).toLowerCase()}`,
       comm_notation: entry.description,
       expanded_alg: entry.alg,
       // Legacy or blank workbook columns preserve device alternates. JSON
       // backups can explicitly clear them.
       alternate_algs: current && !casesWithAlternates.has(key)
         ? current.alternate_algs
-        : serializeAlternateAlgs(entry.alternate_algs),
+        : JSON.stringify(entry.alternate_algs),
     };
   });
-  await insertRows(tx, "alg_library_entries", libraryColumns, rows, `ON CONFLICT (id) DO UPDATE SET
+  const columns = preserveUpdated ? [...libraryColumns, "updated_at"] : libraryColumns;
+  await insertRows(tx, "alg_library_entries", columns, rows, `ON CONFLICT (id) DO UPDATE SET
     piece_type = EXCLUDED.piece_type,
     sheet_name = EXCLUDED.sheet_name,
     row_index = EXCLUDED.row_index,
@@ -1277,6 +1282,85 @@ async function writeAlgLibraryEntries(tx, normalizedEntries, sourceEntries) {
     updated_at = timezone('utc', now())`);
 }
 
+// "restored" protects a v4 snapshot from automatic seeding. "pinned" also
+// blocks explicit resets. Neither relies on a row's historical sheet name.
+async function libraryMode(tx) {
+  const { rows } = await tx.query("SELECT value_json FROM app_meta WHERE key = $1", [LIBRARY_MODE_KEY]);
+  return safeJsonParse(rows[0]?.value_json, null);
+}
+
+async function setLibraryMode(tx, mode) {
+  await tx.query(`INSERT INTO app_meta (key, value_json) VALUES ($1, $2)
+    ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`,
+    [LIBRARY_MODE_KEY, JSON.stringify(mode)]);
+}
+
+export async function getPersonalLibraryStatus() {
+  const db = await getDatabase();
+  const { rows } = await db.query(`SELECT COUNT(*)::int AS count,
+    EXISTS (SELECT 1 FROM app_meta WHERE key = $1 AND value_json = $2) AS pinned
+    FROM alg_library_entries`, [LIBRARY_MODE_KEY, JSON.stringify("pinned")]);
+  return rows[0];
+}
+
+function personalLibraryEntries(entries) {
+  const invalid = () => Object.assign(new Error("Invalid or duplicate personal library entries."), {
+    code: "INVALID_PERSONAL_LIBRARY",
+  });
+  if (!Array.isArray(entries) || !entries.length) throw invalid();
+  const ids = new Set();
+  const cases = new Set();
+  return entries.map((entry) => {
+    const identity = [entry?.id, entry?.piece_type ?? entry?.pieceType, entry?.case_code ?? entry?.caseCode];
+    if (!identity.every((value) => typeof value === "string" && value.trim()) || isDetachedMemoEntry(entry)) throw invalid();
+    const alternates = entry?.alternate_algs ?? entry?.alternateAlgs ?? [];
+    if (typeof (entry.alg ?? entry.expandedAlg ?? entry.expanded_alg) !== "string" ||
+        !Array.isArray(alternates) || alternates.some((value) => typeof value !== "string")) throw invalid();
+    const row = normalizeAlgLibraryEntry(entry);
+    if ([row.description, row.sheet_name, row.memo_word, row.category, row.notes].some(
+      (value) => value != null && typeof value !== "string"
+    )) throw invalid();
+    const key = buildAlgLibraryCaseKey(row);
+    if (ids.has(row.id) || cases.has(key)) throw invalid();
+    ids.add(row.id);
+    cases.add(key);
+    return row;
+  });
+}
+
+// Compare every authored field. Review dates and edit timestamps need not
+// match when pinning the snapshot on the device that originally exported it.
+function matchesLibrary(rows, entries) {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const fields = ["piece_type", "case_code", "sheet_name", "row_index", "description", "alg", "memo_word", "category", "notes"];
+  return rows.every((row) => {
+    const entry = byId.get(row.id);
+    return entry && fields.every((field) => row[field] === entry[field]) &&
+      JSON.stringify(storedAlternates(row.alternate_algs)) === JSON.stringify(entry.alternate_algs);
+  });
+}
+
+export async function pinPersonalLibrary(entries, { requireMatch = false } = {}) {
+  const personal = personalLibraryEntries(entries);
+  const db = await getDatabase();
+  await persistTransaction(db, async (tx) => {
+    const mode = await libraryMode(tx);
+    const { rows } = await tx.query("SELECT * FROM alg_library_entries");
+    if (rows.length !== personal.length || !matchesLibrary(rows, personal)) {
+      if (requireMatch || mode === "pinned" ||
+          (rows.length && !matchesLibrary(rows, mergeAlgLibraryEntries(getBundledAlgLibraryEntries())))) {
+        throw Object.assign(new Error("This device has a different personal library. No entries were replaced."), {
+          code: "PERSONAL_LIBRARY_EXISTS",
+        });
+      }
+      await tx.exec("DELETE FROM alg_library_entries");
+      await writeAlgLibraryEntries(tx, personal, personal, { preserveUpdated: true });
+    }
+    if (mode !== "pinned") await setLibraryMode(tx, "pinned");
+  });
+  return { pinned: true, count: personal.length };
+}
+
 // A failed restore must keep the original sessions, practice and algorithms together.
 export async function restoreBackupToDatabase({
   sessions, activeSessionId, practiceSolves, algLibraryEntries, legacyBundle, onlyIfNoSessions = false,
@@ -1287,13 +1371,19 @@ export async function restoreBackupToDatabase({
       throw new Error("Session history is available again. Reopen JBLD before restoring a backup.");
     }
     onProgress("Restoring solves…");
+    // Recovery can run before the normal startup pairing check. A restored
+    // history never inherits an earlier device's automatic upload consent.
+    await tx.query("DELETE FROM app_meta WHERE key = $1", [HOME_BACKUP_DEVICE_KEY]);
     await writeDataset(tx, { sessions, activeSessionId });
     if (practiceSolves !== undefined) await writePracticeSolves(tx, practiceSolves);
     if (algLibraryEntries?.length) {
       onProgress("Restoring algorithms…");
-      const saved = mergeAlgLibraryEntries(algLibraryEntries);
+      const saved = legacyBundle === false
+        ? algLibraryEntries.map(normalizeAlgLibraryEntry)
+        : mergeAlgLibraryEntries(algLibraryEntries);
       const restored = legacyBundle ? repairLegacyBundle(saved) : saved;
       await writeAlgLibraryEntries(tx, restored, algLibraryEntries);
+      if (legacyBundle === false && await libraryMode(tx) !== "pinned") await setLibraryMode(tx, "restored");
     }
   });
 }
@@ -1338,13 +1428,15 @@ const isBundled = (entry) => String(entry.sheet_name || "").startsWith("bundled-
 export async function bootstrapFallbackAlgLibrary() {
   const db = await getDatabase();
   const key = "fallback_alg_library_migrated";
-  if ((await db.query("SELECT 1 FROM app_meta WHERE key = $1 AND value_json = 'true'", [key])).rows.length) return;
+  if ((await db.query("SELECT 1 FROM app_meta WHERE (key = $1 AND value_json = 'true') OR key = $2",
+    [key, LIBRARY_MODE_KEY])).rows.length) return;
   const raw = readLocalJson(LOCAL_ALG_LIBRARY_KEY, []);
   const source = Array.isArray(raw) ? raw.filter(Boolean) : [];
   const entries = mergeAlgLibraryEntries(source);
   const version = readFallbackAppMeta()?.alg_library_seed_version;
   const restored = !version || version === "2026-06-19-v5" ? repairLegacyBundle(entries) : entries;
   await persistTransaction(db, async (tx) => {
+    if (await libraryMode(tx)) return;
     if (restored.length) {
       // The old cache can outlive a workbook import or an interrupted
       // migration. Only an explicit, newer timestamp can supersede an edit.
@@ -1437,17 +1529,14 @@ function refreshBundledRows(existing, entries, previousEntries, { reset = false,
 
 export async function replaceBundledAlgLibraryEntries(entries = [], { previousEntries = [], reset = false } = {}) {
   const merge = (existing) => refreshBundledRows(existing, entries, previousEntries, { reset });
-  const db = await getDatabase().catch(() => null);
-  if (!db) {
-    const existing = readFallbackAlgLibraryEntries();
-    const byId = new Map(existing.filter((row) => !reset || !isBundled(row)).map((row) => [row.id, row]));
-    const { rows, retired } = merge(existing);
-    for (const id of retired) byId.delete(id);
-    for (const entry of rows) byId.set(entry.id, entry);
-    writeFallbackAlgLibraryEntries([...byId.values()]);
-    return;
-  }
+  const db = await getDatabase();
   await persistTransaction(db, async (tx) => {
+    const mode = await libraryMode(tx);
+    if (mode && !reset) return;
+    if (mode === "pinned") {
+      throw Object.assign(new Error("This device's personal library is pinned."), { code: "PERSONAL_LIBRARY_PINNED" });
+    }
+    if (mode) await tx.query("DELETE FROM app_meta WHERE key = $1", [LIBRARY_MODE_KEY]);
     const { rows } = await tx.query("SELECT * FROM alg_library_entries");
     const { rows: merged, retired } = merge(rows);
     if (reset) await tx.query("DELETE FROM alg_library_entries WHERE sheet_name LIKE $1", ["bundled-%"]);
@@ -1493,7 +1582,7 @@ export async function getBackupAlgLibraryEntries() {
             memo_word, category, notes, alternate_algs, last_seen_at, updated_at
      FROM alg_library_entries ORDER BY id`
   );
-  return rows.map((row) => ({ ...row, alternate_algs: normalizeAlternateAlgs(row.alternate_algs) }));
+  return rows.map((row) => ({ ...row, alternate_algs: storedAlternates(row.alternate_algs) }));
 }
 
 export async function getAlgLibraryEntries(options = {}) {
@@ -1605,9 +1694,9 @@ export async function updateAlgLibraryEntry(id, updates = {}) {
          comm_notation = COALESCE($2, comm_notation),
          alg = COALESCE($3, alg),
          expanded_alg = COALESCE($3, expanded_alg),
-         memo_word = NULLIF(COALESCE($4, memo_word), ''),
-         category = NULLIF(COALESCE($5, category), ''),
-         notes = NULLIF(COALESCE($6, notes), ''),
+         memo_word = CASE WHEN $4::text IS NULL THEN memo_word ELSE NULLIF($4, '') END,
+         category = CASE WHEN $5::text IS NULL THEN category ELSE NULLIF($5, '') END,
+         notes = CASE WHEN $6::text IS NULL THEN notes ELSE NULLIF($6, '') END,
          alternate_algs = COALESCE($7, alternate_algs),
          updated_at = timezone('utc', now())
      WHERE id = $1
@@ -1616,7 +1705,7 @@ export async function updateAlgLibraryEntry(id, updates = {}) {
     [
       normalizedId, text(updates.description), text(updates.alg), text(updates.memoWord ?? updates.memo_word),
       text(updates.category), text(updates.notes),
-      replaceAlternates ? serializeAlternateAlgs(updates.alternateAlgs ?? updates.alternate_algs) : null,
+      replaceAlternates ? JSON.stringify(storedAlternates(updates.alternateAlgs ?? updates.alternate_algs)) : null,
     ]
   );
   if (!result.rows.length) throw new Error("The selected alg library entry could not be found.");

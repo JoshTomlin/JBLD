@@ -1,0 +1,77 @@
+# Private phone backups
+
+JBLD can back up a single primary phone to a private host. The phone remains usable offline. Each successful upload creates a verified, compressed version of the JSON export. The first verified export supplies the personal library for other devices. The public website never contains that library, any backup or the pairing key.
+
+A **baseline** is the exact original phone export pinned by the host. Future backups contain edits made after that export. They do not change the baseline. There is no live two-way merge, automatic pruning or deletion from the phone.
+
+## First copy
+
+1. Open the existing JBLD installation in the usual phone browser profile. Confirm your history, one edited algorithm and a familiar memo word. Resolve any unsaved or missing history warning first.
+2. Use **Menu → Backup → Export backup**. Keep that JSON on your phone. A workbook alone omits solve history and settings.
+3. Transfer a copy privately to a directory outside the checkout. On the host, run the verifier with Node 22 and the website dependencies installed. The commands below assume the repository root and a private directory.
+
+```bash
+umask 077
+export JBLD_HOME="$HOME/homelab/jbld"
+mkdir -p "$JBLD_HOME"
+node website/scripts/verify-phone-backup.cjs "$JBLD_HOME/phone.json"
+node homelab/phone.cjs pin "$JBLD_HOME" "$JBLD_HOME/phone.json"
+node homelab/phone.cjs status "$JBLD_HOME"
+```
+
+The verifier restores into an isolated in-memory PGlite database, checks solve and practice identities, compares every authored library field and ordered alternate, checks memo and drill data and simulates a seed refresh. It prints counts and a digest. Review the number of differences from the shipped library. A file identical to the defaults, an incomplete export or a failed restore cannot silently initialise the archive. Retain the original for investigation if verification fails.
+
+Only the local command can pin the first copy. The receiver cannot replace the pin. It accepts full version 4 JSON files up to 192 MiB, stores private gzip files with SHA-256 names, verifies them before acknowledging, and rejects uploads when the free-space reserve or storage budget would be exceeded. The default reserve and budget are each 2 GiB. File permissions and the private network protect access. Compression does not encrypt the archive. Use a private POSIX filesystem with hard links and directory sync, conventional disk encryption where appropriate, and another independent backup of the archive.
+
+## Private receiver
+
+Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) to route private HTTPS traffic to a loopback-only receiver. Only the configured Tailscale login, app origin and a valid device key can access the API. Keep port 8743 on loopback, use Serve inside the tailnet and leave public sharing disabled. The SSL hostname must match the configured host, including any custom port.
+
+On a new host with Tailscale running, create a private configuration once. Never commit this file or paste its contents into chat. These commands assume the owner of the host is also the phone user.
+
+```bash
+node - <<'NODE'
+const { execFileSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const { randomBytes } = require("node:crypto");
+const { join } = require("node:path");
+const status = JSON.parse(execFileSync("tailscale", ["status", "--json"]));
+const config = {
+  login: status.User[status.Self.UserID].LoginName,
+  host: status.Self.DNSName.replace(/\.$/, "") + ":8743",
+  origin: "https://joshtomlin.github.io",
+  token: randomBytes(32).toString("base64url"), port: 8743
+};
+writeFileSync(join(process.env.JBLD_HOME, "receiver.json"), JSON.stringify(config), { flag: "wx", mode: 0o600 });
+NODE
+node homelab/receiver.cjs "$JBLD_HOME"
+```
+
+Keep that process running under a service manager. From an authorised shell on the host, enable the private route.
+
+```bash
+sudo tailscale serve --bg --https=8743 http://127.0.0.1:8743
+tailscale serve status
+```
+
+## Pairing
+
+Open the private HTTPS address shown by Serve in the phone browser. Copy the pairing line into **JBLD → Backup → Homelab**. The line contains a credential. Paste it directly in JBLD and never open it as a URL.
+
+- **Enable phone backups** checks for a matching library, sufficient history and explicit consent. A conflicting device cannot replace the phone library. Later edits are stored in additional snapshots.
+- **Use phone library only** installs the pinned library on an empty or unchanged bundled installation. It preserves existing solves and refuses to overwrite conflicting edits. It does not enable uploads.
+- **Back up now** checks the current data. A verified timestamp appears after the receiver confirms the file digest and byte count. Repeating an unchanged backup skips the upload.
+- **Disconnect** stops future automatic uploads. It leaves the protected library and saved files in place. Rotate the private key on the server and restart the receiver to revoke all copies of a pairing key.
+
+The browser coalesces changes while JBLD is open. It waits for active attempts, restores and local saves and retries temporary failures. Browser suspension can delay an upload. Reopening checks for changes. Use the last verified time to decide whether another independent export is needed.
+
+## Recovery
+
+List snapshots under `$JBLD_HOME/snapshots`. Use the desired filename's 64-character digest or the special name `baseline`. Extract to a **new** file.
+
+```bash
+node homelab/phone.cjs extract "$JBLD_HOME" baseline "$JBLD_HOME/recovered.json"
+node website/scripts/verify-phone-backup.cjs "$JBLD_HOME/recovered.json"
+```
+
+Copy the verified JSON to the target device. Export the current state separately before using **Backup → Restore backup**. Restoring replaces session history. A phone-library-only setup is sufficient if you just want algorithms and words on a new device.

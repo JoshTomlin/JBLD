@@ -154,7 +154,7 @@ function MemoCard({ card, entries, settings, onRate, onSaveWord, onReplace }) {
   );
 }
 
-function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onReplace, focus }) {
+function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onReviewsSaved, onReplace, focus }) {
   const cards = useMemo(() => {
     const pairs = exercise === "trace"
       ? { edge: getTracePairs("edge", settings), corner: getTracePairs("corner", settings) } : {};
@@ -181,7 +181,9 @@ function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onRep
     const latest = { ...reviews, ...readMemoReviews() };
     const updated = { ...latest, [card.key]: rateMemoCard(latest[card.key], rating) };
     setReviews(updated);
-    setWriteFailed(!writeMemoReviews(updated));
+    const saved = writeMemoReviews(updated);
+    setWriteFailed(!saved);
+    if (saved) onReviewsSaved?.();
     const pending = { ...retries };
     if (rating === "instant") delete pending[card.key];
     else pending[card.key] = turn + (rating === "missed" ? 3 : 5);
@@ -211,7 +213,7 @@ function MemoSession({ entries, settings, pieceType, exercise, onSaveWord, onRep
 }
 
 const defaultSettings = {};
-export default function MemoPractice({ settings = defaultSettings, loadEntries, onSaveWord, onOpenAudit, auditOpen = false,
+export default function MemoPractice({ settings = defaultSettings, loadEntries, onSaveWord, onReviewsSaved, onOpenAudit, auditOpen = false,
   focus = null, onClearFocus }) {
   const [pieceType, setPieceType] = useState(focus?.piece_type || "all");
   const [exercise, setExercise] = useState("mixed");
@@ -246,7 +248,7 @@ export default function MemoPractice({ settings = defaultSettings, loadEntries, 
       {error ? <p role="alert">{error} <button type="button" className="memo_link" onClick={() => setAttempt(attempt + 1)}>Retry</button></p>
         : !entries ? <p role="status">Loading memo words…</p>
         : <MemoSession key={sessionKey} entries={entries} settings={settings} pieceType={pieceType} focus={focus}
-          exercise={exercise} onSaveWord={onSaveWord} onReplace={(saved) =>
+          exercise={exercise} onSaveWord={onSaveWord} onReviewsSaved={onReviewsSaved} onReplace={(saved) =>
             setEntries((rows) => rows.map((row) => row.id === saved.id ? saved : row))} />}
       <button type="button" className="memo_link memo_audit_link" onClick={onOpenAudit}>Memo audit</button>
     </section>

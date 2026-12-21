@@ -6,6 +6,8 @@ JBLD is a local-first timer and analysis tool for 3-style blindfolded Rubik's Cu
 
 [Storage, solve analysis and training review](docs/REVIEW.md) · [Development guide](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
+[Private phone backups](docs/HOMELAB.md) explains how to verify an original phone export, preserve the personal library and enable optional automatic snapshots to a private server.
+
 The project was originally published as TrainBLD. JBLD is the current name; some older service names and historical links in the repository still use TrainBLD.
 
 ## What problem it solves

@@ -21,6 +21,8 @@ import { matchWideMoves } from "./utils/wideMoveMatching";
 import DrillTargets from "./component/DrillTargets";
 import TracePractice from "./component/TracePractice";
 import MemoPractice from "./component/MemoPractice";
+import HomeBackupPanel from "./component/HomeBackupPanel";
+import { HomeBackup, parsePairing, phoneLibrary, readPairing, savePairing } from "./utils/homeBackup";
 import { AttemptWindow, CaseHistory, PracticeScope, PractiseNext } from "./component/PracticeInsights";
 import { commHistory, focusedQueue, libraryKey, observeSolve } from "./utils/practiceInsights";
 import { getDrillTargetGroups, filterDrillTargets } from "./utils/drillTargets";
@@ -72,6 +74,8 @@ import {
   getAlgLibraryEntries,
   getAlgLibraryEntriesForCases,
   getBackupAlgLibraryEntries,
+  getPersonalLibraryStatus,
+  pinPersonalLibrary,
   getAlgLibrarySummary,
   importAlgLibraryEntries,
   getLocalAppMetaValue,
@@ -136,6 +140,7 @@ class App extends React.Component {
     this.localDatabaseWritePromise = Promise.resolve();
     this.sessionStorageCache = null;
     this.pendingSessionWrites = [];
+    this.homeGeneration = 0;
     this.saveTimers = {};
     this.retryDelays = {};
     this.draftsAwaitingSave = { session: new Map(), practice: new Map() };
@@ -407,11 +412,15 @@ class App extends React.Component {
   };
 
   onHistoryVisible = () => {
-    if (document.visibilityState === "visible") this.retryHistory();
+    if (document.visibilityState === "visible") {
+      this.retryHistory();
+      this.homeBackup?.resume();
+    }
   };
 
   componentWillUnmount = () => {
     this.storageActive = false;
+    this.homeBackup?.stop();
     document.removeEventListener("visibilitychange", this.onHistoryVisible);
     Object.values(this.saveTimers).forEach(clearTimeout);
     clearTimeout(this.finishTimer);
@@ -430,6 +439,7 @@ class App extends React.Component {
     this.setState({ isOffline });
     if (!isOffline) {
       this.retryHistory();
+      this.homeBackup?.resume();
       this.syncSessionsWithCloud().catch((error) => {
         console.warn("Cloud sync after reconnect failed", error);
       });
@@ -499,8 +509,7 @@ class App extends React.Component {
     }
   };
 
-  exportSolveBackup = async (options = {}) => {
-    const { closeMenu = true, showNotice = true, fileLabel = "", onProgress = () => {} } = options;
+  buildSolveBackup = async (onProgress = () => {}, timestamp) => {
     onProgress("Reading solve history…");
     await this.requireFullHistory();
     await waitForBackupStorage(Promise.all([...this.remoteParses]));
@@ -510,7 +519,17 @@ class App extends React.Component {
     onProgress("Reading algorithm library…");
     const libraryEntries = await waitForBackupStorage(getBackupAlgLibraryEntries());
     onProgress("Preparing backup file…");
-    const exportedAt = new Date().toISOString();
+    const exportedAt = timestamp || new Date().toISOString();
+    let memoReviews = readMemoReviews();
+    if (timestamp) {
+      // Never silently drop unreadable review data from an unattended copy.
+      const stored = JSON.parse(localStorage.getItem(MEMO_REVIEW_KEY) || "{}");
+      if (!stored || Array.isArray(stored) || typeof stored !== "object" ||
+          Object.keys(stored).length !== Object.keys(memoReviews).length) {
+        throw new Error("Could not verify memo reviews.");
+      }
+      memoReviews = stored;
+    }
     const blob = await createBackupBlob({
       version: 4,
       drill: drillBackup(this.state.algReviewAttemptRecords, this.state.algReviewProgress),
@@ -521,9 +540,15 @@ class App extends React.Component {
       practiceSolves,
       parseSettings: this.state.parse_settings || null,
       libraryPreferences: this.getLibraryPreferences(),
-      memoReviews: readMemoReviews(),
+      memoReviews,
       libraryEntries,
     });
+    return { blob, exportedAt, sessions, libraryEntries, practiceSolves };
+  };
+
+  exportSolveBackup = async (options = {}) => {
+    const { closeMenu = true, showNotice = true, fileLabel = "", onProgress = () => {} } = options;
+    const { blob, exportedAt, sessions, libraryEntries, practiceSolves } = await this.buildSolveBackup(onProgress);
     const label = fileLabel ? `-${fileLabel}` : "";
     this.downloadBlobFile(blob, `jbld-backup${label}-${formatSydneyDateKey(exportedAt)}.json`);
 
@@ -537,6 +562,82 @@ class App extends React.Component {
     }
     return { solveCount, algLibraryCount, practiceSolveCount: practiceSolves.length };
   };
+  readyForHomeBackup = () => this.storageActive && navigator.onLine !== false &&
+    this.sessionStorageHydrated && this.practiceStorageHydrated && !this.historyOpenFailed &&
+    !this.openingHistory && !this.restoringLocalBackup && !this.pendingSessionWrites.length &&
+    !this.practiceRecovery && !this.remoteParses.size && !this.attempt && !this.state.finishingAttempt &&
+    !this.state.solveResultEditor && !this.state.timerActive && !this.appUpdateInProgress &&
+    !this.backupOperationInProgress && !this.state.drillSessionActive;
+
+  homeDataChanged = () => this.homeBackup?.changed();
+
+  startHomeBackup = (config) => {
+    this.homeBackup?.stop();
+    this.homeBackup = new HomeBackup({
+      config, ready: this.readyForHomeBackup,
+      build: async (timestamp) => (await this.buildSolveBackup(undefined, timestamp)).blob,
+      notify: (homeMessage, savedAt) => this.setState({ homeMessage, ...(savedAt && { homeSavedAt: savedAt }) }),
+    });
+    this.setState({ homePaired: true, homeSavedAt: config.savedAt, homeMessage: "" });
+    this.homeBackup.changed();
+  };
+
+  loadHomeBackup = async () => {
+    const generation = this.homeGeneration;
+    try {
+      const status = await getPersonalLibraryStatus();
+      if (!this.storageActive || generation !== this.homeGeneration) return;
+      this.setState({ homePinned: status.pinned });
+      const config = status.pinned && await readPairing();
+      if (!this.storageActive || generation !== this.homeGeneration) return;
+      if (config && !this.homeBackup) this.startHomeBackup(config);
+    } catch {
+      if (this.storageActive && generation === this.homeGeneration) {
+        this.setState({ homeMessage: "Could not check homelab pairing." });
+      }
+    }
+  };
+
+  pairHomeBackup = (line, phone) => this.runBackupOperation("Checking phone library…", async () => {
+    this.checkAttemptFinished();
+    await this.requireFullHistory();
+    const config = parsePairing(line);
+    const { id, entries, counts } = await phoneLibrary(config);
+    this.checkAttemptFinished();
+    if (this.pendingSessionWrites.length || this.practiceRecovery || this.historyOpenFailed) {
+      throw new Error("Wait for local saves to finish before pairing.");
+    }
+    if (phone && (this.countSessionSolves(this.sessionStorageCache.sessions) < counts.solves ||
+        this.practiceSolvesCache.length < counts.practice)) {
+      throw new Error("This device has less history than your phone backup. Pair the original phone.");
+    }
+    const action = phone
+      ? "Send full backups automatically from this phone to " + config.origin + "?"
+      : "Use the verified phone library on this device? Your solves stay here. No uploads will be enabled.";
+    if (!window.confirm(action + "\n" + counts.algorithms + " entries · " + counts.memoWords + " memo words")) {
+      return "Cancelled.";
+    }
+    await this.disconnectHomeBackup();
+    await pinPersonalLibrary(entries, { requireMatch: phone });
+    this.setState((state) => ({ homePinned: true, memoDrillRevision: state.memoDrillRevision + 1 }));
+    await this.refreshAlgLibrarySummary();
+    if (this.state.activeView === "alg-library") await this.refreshAlgLibraryEntries();
+    if (!phone) return "Phone library installed.";
+    const device = { ...config, baseline: id };
+    await savePairing(device);
+    this.startHomeBackup(device);
+    return "Paired. First backup queued.";
+  });
+
+  disconnectHomeBackup = async () => {
+    this.homeGeneration++;
+    this.homeBackup?.stop();
+    this.homeBackup = null;
+    await savePairing(null);
+    this.setState({ homePaired: false, homeMessage: "", homeSavedAt: null });
+    return "Automatic backups stopped. Saved copies and your library are unchanged.";
+  };
+
   runBackupOperation = async (message, operation) => {
     if (this.backupOperationInProgress || this.appUpdateInProgress) return;
     this.backupOperationInProgress = true;
@@ -579,6 +680,7 @@ class App extends React.Component {
     await this.requireFullHistory();
     await waitForBackupStorage(this.localDatabaseWritePromise);
     await importAlgLibraryEntries(entries, { strict: true });
+    this.homeDataChanged();
     this.setState((state) => ({ memoDrillRevision: state.memoDrillRevision + 1 }));
     await this.refreshAlgLibrarySummary();
     if (this.state.activeView === "alg-library") await this.refreshAlgLibraryEntries();
@@ -615,6 +717,9 @@ class App extends React.Component {
     if (!recover && (this.pendingSessionWrites.length || this.practiceRecovery)) {
       throw new Error("Waiting for changes to save. Try restoring again shortly.");
     }
+    // A replacement history was never authorised for automatic upload.
+    await this.homeLoading;
+    if (this.homeBackup || this.state.homePinned) await this.disconnectHomeBackup();
     // Ignore an earlier cloud fetch while restoring; it may contain the pre-restore history.
     this.restoreGeneration = (this.restoreGeneration || 0) + 1;
     this.restoringLocalBackup = true;
@@ -942,6 +1047,7 @@ class App extends React.Component {
       } else {
         this.clearPendingSessionWrites();
         this.cacheSessionPreview();
+        this.homeDataChanged();
       }
       return true;
     } catch (error) {
@@ -1055,6 +1161,7 @@ class App extends React.Component {
     delete this.retryDelays.reopen;
     if (this.state.libraryStorageNotice) this.setState({ libraryStorageNotice: null });
     await this.refreshAlgLibrarySummary();
+    if (this.storageActive) this.homeLoading = this.loadHomeBackup();
     return this.sessionStorageCache;
   };
 
@@ -1532,6 +1639,7 @@ class App extends React.Component {
 
     try {
       const savedEntry = await updateAlgLibraryEntry(algLibrarySelectedEntryId, algLibraryDraft);
+      this.homeDataChanged();
       await this.refreshAlgLibrarySummary();
       const recentMatches = await this.buildRecentAlgLibraryMatches(
         [...this.state.solves_stats].slice().reverse().slice(0, 8)
@@ -1641,6 +1749,7 @@ class App extends React.Component {
 
   saveMemoDrillWord = async (entry, word) => {
     const saved = await updateAlgLibraryMemo(entry.id, word);
+    this.homeDataChanged();
     await this.refreshAlgLibrarySummary();
     this.setState((state) => ({
       ...this.mergeSavedAlgLibraryEntryState(state, saved),
@@ -3892,6 +4001,7 @@ class App extends React.Component {
 
     return markAlgLibraryEntriesSeen(caseRefs, seenAt)
       .then((updatedEntries) => {
+        if (updatedEntries.length) this.homeDataChanged();
         this.mergeSeenAlgLibraryEntriesIntoState(updatedEntries);
         return updatedEntries;
       })
@@ -4064,6 +4174,7 @@ class App extends React.Component {
 
     try {
       const savedEntry = await updateAlgLibraryEntry(entry.id, draft);
+      this.homeDataChanged();
       await this.refreshAlgLibrarySummary();
       this.solveCommEditorDraftBuffer = null;
       this.setState((currentState) => {
@@ -5069,7 +5180,10 @@ class App extends React.Component {
       return [];
     }
 
-    const { description, alg } = repairStoredLibraryCase(
+    const { description, alg } = this.state.homePinned ? {
+      description: this.normalizeDisplayAlgText(entry.description),
+      alg: this.normalizeDisplayAlgText(entry.alg),
+    } : repairStoredLibraryCase(
       entry.piece_type || entry.pieceType, entry.case_code || entry.caseCode,
       this.normalizeDisplayAlgText(entry.description), this.normalizeDisplayAlgText(entry.alg)
     );
@@ -5102,7 +5216,7 @@ class App extends React.Component {
       return [];
     }
 
-    const cacheKey = JSON.stringify([this.getAlgReviewEntryKey(entry), entry.description, entry.alg]);
+    const cacheKey = JSON.stringify([this.state.homePinned, this.getAlgReviewEntryKey(entry), entry.description, entry.alg]);
     if (this.algReviewTargetSignatureCache.has(cacheKey)) {
       return this.algReviewTargetSignatureCache.get(cacheKey);
     }
@@ -5435,6 +5549,7 @@ class App extends React.Component {
     this.setState({ algReviewEditorSaving: true, algReviewSaveFailed: false });
     try {
       const savedEntry = await updateAlgLibraryEntry(algReviewEditorEntry.id, algReviewEditorDraft);
+      this.homeDataChanged();
       await this.refreshAlgLibrarySummary();
       this.replaceAlgReviewEntry(savedEntry);
       this.setState({
@@ -5466,6 +5581,7 @@ class App extends React.Component {
     this.setState({ algReviewPromotingAlg: true });
     try {
       const savedEntry = await updateAlgLibraryEntry(entry.id, draft);
+      this.homeDataChanged();
       await this.refreshAlgLibrarySummary();
       this.setState((currentState) => ({
         ...this.mergeSavedAlgLibraryEntryState(currentState, savedEntry),
@@ -6606,6 +6722,9 @@ class App extends React.Component {
     }
   }
   componentDidUpdate = (prevProps, prevState) => {
+    if (this.homeBackup && ["parse_settings", "algReviewAttemptRecords", "algReviewProgress", "algLibrarySavedFilters",
+        "algLibraryPieceType", "algLibraryGroup", "algLibrarySearch", "memoDrillRevision"]
+      .some((key) => prevState[key] !== this.state[key])) this.homeDataChanged();
     const leftDrill = prevState.activeView === "drill" && this.state.activeView !== "drill";
     const abandonedTimer = this.state.timerActive && (!this.isLiveTimerView() || prevState.activeView !== this.state.activeView);
     if (!this.state.finishingAttempt && (leftDrill || abandonedTimer)) {
@@ -6889,6 +7008,7 @@ class App extends React.Component {
     if (snapshot === this.practiceSolvesCache) {
       this.clearPracticeRecovery();
       this.cacheRecentPracticeSolves(snapshot);
+      this.homeDataChanged();
     }
     return true;
   };
@@ -7357,6 +7477,8 @@ class App extends React.Component {
 
     try {
       await this.localPersistenceReady;
+      await this.homeLoading;
+      if (this.homeBackup || this.state.homePinned) await this.disconnectHomeBackup();
     } catch {
       this.setState({ connectionNotice: "Reset cancelled because full history could not be loaded." });
       return;
@@ -7966,6 +8088,7 @@ class App extends React.Component {
                   settings={this.state.parse_settings}
                   loadEntries={this.loadAllLibraryEntries}
                   onSaveWord={this.saveMemoDrillWord}
+                  onReviewsSaved={this.homeDataChanged}
                   onOpenAudit={this.openMemoAudit}
                   auditOpen={this.state.memoAuditOpen}
                 />
@@ -8463,13 +8586,13 @@ class App extends React.Component {
                 type="button"
                 className="management_row management_reset"
                 onClick={this.resetBundledAlgLibrary}
-                disabled={this.state.algLibraryImporting}
+                disabled={this.state.homePinned || this.state.algLibraryImporting}
               >
                 <span>
-                  <strong>Restore default library</strong>
-                  <small>Replaces your saved algorithms and edits on this device.</small>
+                  <strong>{this.state.homePinned ? "Phone library protected" : "Restore default library"}</strong>
+                  {!this.state.homePinned && <small>Replaces your saved algorithms and edits on this device.</small>}
                 </span>
-                <span className="management_action">{this.state.algLibraryImporting ? "Resetting…" : "Reset"}</span>
+                {!this.state.homePinned && <span className="management_action">{this.state.algLibraryImporting ? "Resetting…" : "Reset"}</span>}
               </button>
               {this.state.algLibraryNotice ? (
                 <div className="study_library_notice" role="status">{this.state.algLibraryNotice}</div>
@@ -9450,6 +9573,10 @@ class App extends React.Component {
                 Restore backup
                 <input type="file" disabled={this.state.backupBusy} onChange={(event) => this.importSolveBackup(event, true)} />
               </label>
+              <HomeBackupPanel paired={this.state.homePaired} pinned={this.state.homePinned}
+                savedAt={this.state.homeSavedAt} message={this.state.homeMessage} busy={this.state.backupBusy}
+                pair={this.pairHomeBackup} send={() => this.homeBackup?.run(true)}
+                disconnect={() => this.runBackupOperation("Disconnecting…", this.disconnectHomeBackup)} />
               <button type="button" className="backup_reset" disabled={this.state.backupBusy} onClick={this.resetLocalAppData}>Reset local data</button>
             </div>
             <div className="backup_status" role="status">
